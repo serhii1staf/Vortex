@@ -2,7 +2,9 @@
 #![allow(non_snake_case, static_mut_refs)]
 
 use std::ffi::c_void;
-use std::mem::zeroed;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -13,18 +15,46 @@ use crate::process;
 use crate::win32::*;
 
 const TITLE_HEIGHT: i32 = 44;
-const STATS_BAR_HEIGHT: i32 = 78;
-const SIDEBAR_WIDTH: i32 = 292;
-const CARD_HEIGHT: i32 = 104;
-const CARD_GAP: i32 = 12;
+const STATUS_HEIGHT: i32 = 34;
+const STATS_BAR_HEIGHT: i32 = 76;
+const SIDEBAR_WIDTH: i32 = 340;
+const CARD_HEIGHT: i32 = 92;
+const CARD_GAP: i32 = 10;
 const MAX_VISIBLE_CARDS: usize = 6;
 const TIMER_ID: usize = 1;
-const SETTINGS_BUTTON_CLASS: &str = "VortexSettingsButton";
 const MAIN_CLASS: &str = "VortexMainWindow";
-const SETTINGS_CLASS: &str = "VortexSettingsWindow";
+
+const ID_PROFILE_NAME: i32 = 100;
+const ID_BACKEND: i32 = 101;
+const ID_GPU: i32 = 102;
+const ID_FRAME: i32 = 103;
+const ID_VSYNC: i32 = 104;
+const ID_LOW_LATENCY: i32 = 105;
+const ID_HARDWARE: i32 = 106;
+const ID_WEBGPU: i32 = 107;
+const ID_PRIORITY: i32 = 108;
+const ID_CACHE: i32 = 109;
+const ID_SHADER: i32 = 110;
+const ID_CACHE_SIZE: i32 = 111;
+const ID_MONITOR: i32 = 112;
+const ID_BACKGROUND: i32 = 113;
+const ID_UNSUPPORTED: i32 = 114;
+const ID_THEME: i32 = 115;
+const ID_RESOURCE_SAVER: i32 = 116;
+const ID_LOG: i32 = 117;
+
+const HOTKEY_F11: i32 = 1001;
+const HOTKEY_SETTINGS: i32 = 1002;
+const HOTKEY_LIBRARY: i32 = 1003;
+const HOTKEY_HIDE_UI: i32 = 1004;
+const HOTKEYS: &[(i32, u32, u32)] = &[
+    (HOTKEY_F11, MOD_NOREPEAT, VK_F11 as u32),
+    (HOTKEY_SETTINGS, MOD_CONTROL | MOD_NOREPEAT, b'O' as u32),
+    (HOTKEY_LIBRARY, MOD_CONTROL | MOD_NOREPEAT, b'B' as u32),
+    (HOTKEY_HIDE_UI, MOD_CONTROL | MOD_NOREPEAT, b'H' as u32),
+];
 
 static mut APP_STATE: *mut App = null_mut();
-static mut SETTINGS_STATE: *mut SettingsDialog = null_mut();
 static mut CLASSES_REGISTERED: bool = false;
 
 fn instance() -> HINSTANCE {
@@ -42,8 +72,10 @@ fn make_font(height: i32, weight: i32) -> HFONT {
 }
 
 fn set_font(hwnd: HWND, font: HFONT) {
-    unsafe {
-        SendMessageW(hwnd, WM_SETFONT, font as WPARAM, TRUE as LPARAM);
+    if !hwnd.is_null() {
+        unsafe {
+            SendMessageW(hwnd, WM_SETFONT, font as WPARAM, TRUE as LPARAM);
+        }
     }
 }
 
@@ -79,38 +111,25 @@ fn control(
 }
 
 fn button(parent: HWND, text: &str, id: i32, x: i32, y: i32, width: i32, height: i32) -> HWND {
-    let hwnd = control(parent, "BUTTON", text, id, x, y, width, height, BS_PUSHBUTTON | WS_TABSTOP);
-    set_font(hwnd, make_font(15, 400));
+    let hwnd = control(
+        parent,
+        "BUTTON",
+        text,
+        id,
+        x,
+        y,
+        width,
+        height,
+        BS_PUSHBUTTON | BS_FLAT | WS_TABSTOP,
+    );
+    set_font(hwnd, make_font(14, 400));
     hwnd
 }
 
 fn label(parent: HWND, text: &str, x: i32, y: i32, width: i32, height: i32) -> HWND {
-    control(parent, "STATIC", text, 0, x, y, width, height, SS_LEFT)
-}
-
-fn fill_rect(dc: HDC, rect: RECT, color: u32) {
-    let brush = unsafe { CreateSolidBrush(color) };
-    if brush.is_null() {
-        return;
-    }
-    unsafe {
-        FillRect(dc, &rect, brush);
-        DeleteObject(brush as HGDIOBJ);
-    }
-}
-
-fn draw_text(dc: HDC, x: i32, y: i32, text: &str, font: HFONT, color: u32, max_width: i32) {
-    // Win32 GDI has no automatic ellipsis for TextOutW. Keep card labels
-    // bounded without clipping other controls or allocating a large surface.
-    let max_chars = (max_width.max(0) as usize / 8).max(1);
-    let shortened: String = text.chars().take(max_chars).collect();
-    let text = wide(&shortened);
-    unsafe {
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, color);
-        SelectObject(dc, font as HGDIOBJ);
-        TextOutW(dc, x, y, text.as_ptr(), text.len() as i32 - 1);
-    }
+    let hwnd = control(parent, "STATIC", text, 0, x, y, width, height, SS_LEFT);
+    set_font(hwnd, make_font(14, 400));
+    hwnd
 }
 
 fn edit(parent: HWND, text: &str, id: i32, x: i32, y: i32, width: i32, height: i32) -> HWND {
@@ -128,11 +147,19 @@ fn edit(parent: HWND, text: &str, id: i32, x: i32, y: i32, width: i32, height: i
     unsafe {
         SendMessageW(hwnd, EM_SETLIMITTEXT, 2048, 0);
     }
-    set_font(hwnd, make_font(16, 400));
+    set_font(hwnd, make_font(15, 400));
     hwnd
 }
 
-fn checkbox(parent: HWND, text: &str, id: i32, x: i32, y: i32, checked: bool) -> HWND {
+fn checkbox(
+    parent: HWND,
+    text: &str,
+    id: i32,
+    x: i32,
+    y: i32,
+    width: i32,
+    checked: bool,
+) -> HWND {
     let hwnd = control(
         parent,
         "BUTTON",
@@ -140,16 +167,24 @@ fn checkbox(parent: HWND, text: &str, id: i32, x: i32, y: i32, checked: bool) ->
         id,
         x,
         y,
-        360,
-        24,
-        BS_AUTOCHECKBOX | WS_TABSTOP,
+        width,
+        22,
+        BS_AUTOCHECKBOX | BS_FLAT | WS_TABSTOP,
     );
     set_check(hwnd, checked);
-    set_font(hwnd, make_font(15, 400));
+    set_font(hwnd, make_font(13, 400));
     hwnd
 }
 
-fn combo(parent: HWND, id: i32, x: i32, y: i32, width: i32, items: &[&str], selected: usize) -> HWND {
+fn combo(
+    parent: HWND,
+    id: i32,
+    x: i32,
+    y: i32,
+    width: i32,
+    items: &[&str],
+    selected: usize,
+) -> HWND {
     let hwnd = control(
         parent,
         "COMBOBOX",
@@ -170,34 +205,104 @@ fn combo(parent: HWND, id: i32, x: i32, y: i32, width: i32, items: &[&str], sele
     unsafe {
         SendMessageW(hwnd, CB_SETCURSEL, selected as WPARAM, 0);
     }
-    set_font(hwnd, make_font(15, 400));
+    set_font(hwnd, make_font(13, 400));
     hwnd
 }
 
 fn set_check(hwnd: HWND, checked: bool) {
-    unsafe {
-        SendMessageW(hwnd, BM_SETCHECK, if checked { BST_CHECKED } else { BST_UNCHECKED }, 0);
+    if !hwnd.is_null() {
+        unsafe {
+            SendMessageW(
+                hwnd,
+                BM_SETCHECK,
+                if checked { BST_CHECKED } else { BST_UNCHECKED },
+                0,
+            );
+        }
     }
 }
 
 fn get_check(hwnd: HWND) -> bool {
-    unsafe { SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED as LRESULT }
+    !hwnd.is_null() && unsafe { SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED as LRESULT }
 }
 
 fn combo_index(hwnd: HWND) -> usize {
+    if hwnd.is_null() {
+        return 0;
+    }
     let result = unsafe { SendMessageW(hwnd, CB_GETCURSEL, 0, 0) };
     if result < 0 { 0 } else { result as usize }
 }
 
 fn show(hwnd: HWND) {
-    unsafe {
-        ShowWindow(hwnd, SW_SHOWNORMAL);
+    if !hwnd.is_null() {
+        unsafe {
+            ShowWindow(hwnd, SW_SHOWNORMAL);
+        }
     }
 }
 
 fn hide(hwnd: HWND) {
+    if !hwnd.is_null() {
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+fn set_visible(hwnd: HWND, visible: bool) {
+    if visible { show(hwnd) } else { hide(hwnd) }
+}
+
+fn fill_rect(dc: HDC, rect: RECT, color: u32) {
+    let brush = unsafe { CreateSolidBrush(color) };
+    if brush.is_null() {
+        return;
+    }
     unsafe {
-        ShowWindow(hwnd, SW_HIDE);
+        FillRect(dc, &rect, brush);
+        DeleteObject(brush as HGDIOBJ);
+    }
+}
+
+fn blend_color(a: u32, b: u32, amount: f32) -> u32 {
+    let channel = |shift: u32| {
+        let av = (a >> shift) & 0xff;
+        let bv = (b >> shift) & 0xff;
+        (av as f32 + (bv as f32 - av as f32) * amount) as u32
+    };
+    rgb(channel(0), channel(8), channel(16))
+}
+
+fn fill_gradient(dc: HDC, rect: RECT, top: u32, bottom: u32) {
+    // A small number of GDI strips gives the mockup's soft gradient without
+    // allocating a large bitmap or adding a rendering dependency.
+    let steps = 28;
+    let height = (rect.bottom - rect.top).max(1);
+    for index in 0..steps {
+        let y0 = rect.top + height * index / steps;
+        let y1 = if index + 1 == steps { rect.bottom } else { rect.top + height * (index + 1) / steps };
+        let amount = index as f32 / (steps - 1) as f32;
+        fill_rect(
+            dc,
+            RECT { left: rect.left, top: y0, right: rect.right, bottom: y1 },
+            blend_color(top, bottom, amount),
+        );
+    }
+}
+
+fn draw_text(dc: HDC, x: i32, y: i32, text: &str, font: HFONT, color: u32, max_width: i32) {
+    // GDI has no automatic ellipsis for TextOutW. Bound labels to their cards
+    // instead of allowing Cyrillic text to paint over neighboring controls.
+    let max_chars = (max_width.max(0) as usize / 8).max(1);
+    let shortened: String = text.chars().take(max_chars).collect();
+    let text = wide(&shortened);
+    let count = text.len().saturating_sub(1) as i32;
+    unsafe {
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, color);
+        SelectObject(dc, font as HGDIOBJ);
+        TextOutW(dc, x, y, text.as_ptr(), count);
     }
 }
 
@@ -205,9 +310,7 @@ fn register_classes() -> bool {
     if unsafe { CLASSES_REGISTERED } {
         return true;
     }
-    let main_class = wide(MAIN_CLASS);
-    let settings_class = wide(SETTINGS_BUTTON_CLASS);
-    let dialog_class = wide(SETTINGS_CLASS);
+    let class_name = wide(MAIN_CLASS);
     let cursor = unsafe { LoadCursorW(null_mut(), IDC_ARROW_VALUE as *const u16) };
     let main = WNDCLASSW {
         style: CS_HREDRAW | CS_VREDRAW,
@@ -219,36 +322,10 @@ fn register_classes() -> bool {
         hCursor: cursor,
         hbrBackground: null_mut(),
         lpszMenuName: null(),
-        lpszClassName: main_class.as_ptr(),
-    };
-    // Keep the class name alive for the duration of registration.
-    let settings_button_name = wide(SETTINGS_BUTTON_CLASS);
-    let settings_button = WNDCLASSW {
-        style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(settings_button_wnd_proc),
-        cbClsExtra: 0,
-        cbWndExtra: 0,
-        hInstance: instance(),
-        hIcon: null_mut(),
-        hCursor: cursor,
-        hbrBackground: null_mut(),
-        lpszMenuName: null(),
-        lpszClassName: settings_button_name.as_ptr(),
-    };
-    let dialog = WNDCLASSW {
-        style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(settings_wnd_proc),
-        cbClsExtra: 0,
-        cbWndExtra: 0,
-        hInstance: instance(),
-        hIcon: null_mut(),
-        hCursor: cursor,
-        hbrBackground: null_mut(),
-        lpszMenuName: null(),
-        lpszClassName: dialog_class.as_ptr(),
+        lpszClassName: class_name.as_ptr(),
     };
     unsafe {
-        if RegisterClassW(&main) == 0 || RegisterClassW(&settings_button) == 0 || RegisterClassW(&dialog) == 0 {
+        if RegisterClassW(&main) == 0 {
             return false;
         }
         CLASSES_REGISTERED = true;
@@ -256,9 +333,15 @@ fn register_classes() -> bool {
     true
 }
 
-pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow_no_sandbox: bool) -> i32 {
+pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sandbox: bool) -> i32 {
     let data_dir = data_directory();
-    let app = Box::new(App {
+    let preferences_path = data_dir.join("ui.conf");
+    let preferences = UiPreferences::load(&preferences_path).unwrap_or_else(|error| {
+        eprintln!("Cannot load UI preferences: {error}");
+        UiPreferences::default()
+    });
+    let theme = preferences.theme;
+    let mut app = Box::new(App {
         api,
         store,
         profile,
@@ -267,6 +350,7 @@ pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow
         min_button: null_mut(),
         fullscreen_button: null_mut(),
         close_button: null_mut(),
+        hide_ui_button: null_mut(),
         settings_button: null_mut(),
         library_button: null_mut(),
         launch_url: null_mut(),
@@ -274,9 +358,10 @@ pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow
         launch_hint: null_mut(),
         launch_title: null_mut(),
         paste_button: null_mut(),
+        status_label: null_mut(),
         card_rects: Vec::new(),
         metrics: UiMetrics::default(),
-        font: make_font(16, 400),
+        font: make_font(15, 400),
         title_font: make_font(18, 700),
         data_dir,
         allow_no_sandbox,
@@ -285,22 +370,34 @@ pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow
         closing: false,
         returning_to_library: false,
         launch_mode: true,
+        settings_open: false,
+        ui_hidden: false,
         fullscreen: false,
         saved_rect: RECT::default(),
-        last_fullscreen: false,
+        saved_style: 0,
+        last_cef_fullscreen: false,
+        fullscreen_from_cef: false,
         last_title: String::new(),
         last_update: Instant::now(),
+        last_load_state: -1,
+        error_reported: false,
+        pending_launch: None,
+        closing_since: None,
+        theme,
+        preferences_path,
+        settings: SettingsControls::new(),
+        panel_brush: null_mut(),
+        edit_brush: null_mut(),
+        accent_brush: null_mut(),
         quit_code: 0,
     });
-    let mut app = app;
     if !register_classes() {
         return 1;
     }
-    unsafe {
-        APP_STATE = (&mut *app) as *mut App;
-    }
     let class = wide(MAIN_CLASS);
     let title = wide("Vortex");
+    // Do not publish APP_STATE until CreateWindowExW has finished. During
+    // creation Windows can send WM_SIZE/WM_PAINT before any controls exist.
     let hwnd = unsafe {
         CreateWindowExW(
             0,
@@ -310,7 +407,7 @@ pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow
             100,
             100,
             1280,
-            720,
+            800,
             null_mut(),
             null_mut(),
             instance(),
@@ -318,11 +415,14 @@ pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow
         )
     };
     if hwnd.is_null() {
-        unsafe { APP_STATE = null_mut() };
         return 1;
     }
     app.hwnd = hwnd;
+    unsafe {
+        APP_STATE = (&mut *app) as *mut App;
+    }
     app.create_controls();
+    app.register_hotkeys();
     unsafe {
         ShowWindow(hwnd, SW_SHOWNORMAL);
         UpdateWindow(hwnd);
@@ -343,17 +443,22 @@ pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow
             break;
         }
         unsafe {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            if IsDialogMessageW(hwnd, &msg) == FALSE {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
     }
     unsafe {
         KillTimer(hwnd, TIMER_ID);
     }
-    if app.api.stats().browser_ready != 0 {
+    app.unregister_hotkeys();
+    let stats = app.api.stats();
+    if stats.browser_ready != 0 || stats.browser_pending != 0 {
         app.api.close_browser(true);
         for _ in 0..20 {
-            if app.api.stats().browser_ready == 0 {
+            let stats = app.api.stats();
+            if stats.browser_ready == 0 && stats.browser_pending == 0 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -369,9 +474,7 @@ pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow
 fn data_directory() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-        });
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     base.join("Vortex")
 }
 
@@ -387,6 +490,48 @@ struct UiMetrics {
     process_count: usize,
 }
 
+struct Palette {
+    background: u32,
+    sidebar: u32,
+    panel: u32,
+    card: u32,
+    accent: u32,
+    secondary: u32,
+    text: u32,
+    muted: u32,
+    border: u32,
+    on_accent: u32,
+}
+
+fn palette(theme: UiTheme) -> Palette {
+    match theme {
+        UiTheme::Warm => Palette {
+            background: RGB_WARM_BACKGROUND,
+            sidebar: RGB_WARM_SIDEBAR,
+            panel: RGB_WARM_PANEL,
+            card: RGB_WARM_CARD,
+            accent: RGB_WARM_ACCENT,
+            secondary: rgb(0xD8, 0x8A, 0x4A),
+            text: RGB_WARM_TEXT,
+            muted: RGB_WARM_MUTED,
+            border: RGB_WARM_BORDER,
+            on_accent: RGB_WARM_ON_ACCENT,
+        },
+        UiTheme::GreenBlue => Palette {
+            background: RGB_GREEN_BLUE_BACKGROUND,
+            sidebar: RGB_GREEN_BLUE_SIDEBAR,
+            panel: RGB_GREEN_BLUE_PANEL,
+            card: RGB_GREEN_BLUE_CARD,
+            accent: RGB_GREEN_BLUE_ACCENT,
+            secondary: RGB_GREEN_BLUE_SECONDARY,
+            text: RGB_GREEN_BLUE_TEXT,
+            muted: RGB_GREEN_BLUE_MUTED,
+            border: RGB_GREEN_BLUE_BORDER,
+            on_accent: rgb(0xFF, 0xFF, 0xFF),
+        },
+    }
+}
+
 struct App {
     api: CefApi,
     store: ProfileStore,
@@ -396,6 +541,7 @@ struct App {
     min_button: HWND,
     fullscreen_button: HWND,
     close_button: HWND,
+    hide_ui_button: HWND,
     settings_button: HWND,
     library_button: HWND,
     launch_url: HWND,
@@ -403,6 +549,7 @@ struct App {
     launch_hint: HWND,
     launch_title: HWND,
     paste_button: HWND,
+    status_label: HWND,
     card_rects: Vec<(String, String, RECT)>,
     metrics: UiMetrics,
     font: HFONT,
@@ -414,58 +561,84 @@ struct App {
     closing: bool,
     returning_to_library: bool,
     launch_mode: bool,
+    settings_open: bool,
+    ui_hidden: bool,
     fullscreen: bool,
     saved_rect: RECT,
-    last_fullscreen: bool,
+    saved_style: isize,
+    last_cef_fullscreen: bool,
+    fullscreen_from_cef: bool,
     last_title: String,
     last_update: Instant,
+    last_load_state: i32,
+    error_reported: bool,
+    pending_launch: Option<String>,
+    closing_since: Option<Instant>,
+    theme: UiTheme,
+    preferences_path: PathBuf,
+    settings: SettingsControls,
+    panel_brush: HBRUSH,
+    edit_brush: HBRUSH,
+    accent_brush: HBRUSH,
     quit_code: i32,
 }
 
 impl App {
     fn create_controls(&mut self) {
+        self.update_brushes();
         let w = 1280;
-        self.min_button = button(self.hwnd, "—", IDMinimum, w - 156, 8, 36, 28);
-        self.fullscreen_button = button(self.hwnd, "□", IDFullscreen, w - 112, 8, 36, 28);
-        self.close_button = button(self.hwnd, "×", IDClose, w - 68, 8, 36, 28);
-        self.library_button = button(self.hwnd, "Library", IDLibrary, w - 300, 8, 132, 28);
-        hide(self.library_button);
-        let class = wide(SETTINGS_BUTTON_CLASS);
-        self.settings_button = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                wide("Settings").as_ptr(),
-                WS_CHILD | WS_VISIBLE,
-                18,
-                650,
-                48,
-                48,
-                self.hwnd,
-                null_mut(),
-                instance(),
-                null_mut(),
-            )
-        };
-        self.launch_title = label(self.hwnd, "YOUR GAMES, NATIVE.", 330, 154, 700, 28);
+        self.min_button = button(self.hwnd, "—", IDMinimum, w - 152, 8, 36, 28);
+        self.fullscreen_button = button(self.hwnd, "□", IDFullscreen, w - 108, 8, 36, 28);
+        self.close_button = button(self.hwnd, "×", IDClose, w - 64, 8, 36, 28);
+        self.hide_ui_button = button(self.hwnd, "Скрыть", IDHideUi, w - 252, 8, 88, 28);
+        self.library_button = button(self.hwnd, "Библиотека", IDLibrary, w - 394, 8, 132, 28);
+        self.settings_button = button(self.hwnd, "⚙", IDSettings, 18, 650, 44, 44);
+        set_font(self.settings_button, make_font(20, 400));
+
+        self.launch_title = label(self.hwnd, "ВАШИ ИГРЫ, НАТИВНО.", 370, 154, 700, 28);
         self.launch_hint = label(
             self.hwnd,
-            "Paste an HTTP(S) link. Vortex saves a card and opens it without browser tabs.",
-            330,
+            "Вставьте HTTP(S)-ссылку. Vortex сохранит карточку и откроет игру без вкладок браузера.",
+            370,
             192,
-            850,
-            24,
+            820,
+            28,
         );
-        self.launch_url = edit(self.hwnd, "", IDEditUrl, 330, 244, 660, 40);
-        self.paste_button = button(self.hwnd, "Paste link", IDPaste, 1000, 244, 110, 40);
-        self.launch_button = button(self.hwnd, "Open game", IDLaunch, 1120, 244, 130, 40);
+        self.launch_url = edit(self.hwnd, "", IDEditUrl, 370, 244, 620, 40);
+        self.paste_button = button(self.hwnd, "Вставить", IDPaste, 1000, 244, 110, 40);
+        self.launch_button = button(self.hwnd, "Запустить", IDLaunch, 1120, 244, 130, 40);
+        self.status_label = label(self.hwnd, "", 370, TITLE_HEIGHT + 5, 800, 24);
         set_font(self.launch_title, self.title_font);
         set_font(self.launch_hint, self.font);
         set_font(self.library_button, self.font);
+        set_font(self.hide_ui_button, self.font);
         set_font(self.launch_url, self.font);
         set_font(self.paste_button, self.font);
         set_font(self.launch_button, self.font);
+        set_font(self.status_label, make_font(14, 400));
+
+        self.settings.profile = self.profile.clone();
+        self.settings.theme = self.theme;
+        self.settings.create(self.hwnd);
         self.layout();
+    }
+
+    fn update_brushes(&mut self) {
+        let p = palette(self.theme);
+        unsafe {
+            if !self.panel_brush.is_null() {
+                DeleteObject(self.panel_brush as HGDIOBJ);
+            }
+            if !self.edit_brush.is_null() {
+                DeleteObject(self.edit_brush as HGDIOBJ);
+            }
+            if !self.accent_brush.is_null() {
+                DeleteObject(self.accent_brush as HGDIOBJ);
+            }
+        }
+        self.panel_brush = unsafe { CreateSolidBrush(p.panel) };
+        self.edit_brush = unsafe { CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF)) };
+        self.accent_brush = unsafe { CreateSolidBrush(p.accent) };
     }
 
     fn layout(&mut self) {
@@ -473,16 +646,16 @@ impl App {
         unsafe {
             GetClientRect(self.hwnd, &mut rect);
         }
-        let w = rect.right - rect.left;
-        let h = rect.bottom - rect.top;
+        let w = (rect.right - rect.left).max(1);
+        let h = (rect.bottom - rect.top).max(1);
         let content_x = SIDEBAR_WIDTH + 28;
-        let content_width = (w - content_x - 28).max(360);
-        let controls_width = content_width.min(920);
+        let content_width = (w - content_x - 28).max(300);
+        let controls_width = content_width.min(900);
         let start_x = content_x + (content_width - controls_width) / 2;
-        let input_width = (controls_width - 250).max(180);
+        let input_width = (controls_width - 260).max(140);
 
         self.card_rects.clear();
-        if self.launch_mode {
+        if !self.settings_open && !self.ui_hidden {
             let cards: Vec<(String, String)> = self
                 .store
                 .profiles()
@@ -492,13 +665,16 @@ impl App {
                 .collect();
             for (index, (name, url)) in cards.iter().enumerate().take(MAX_VISIBLE_CARDS) {
                 let top = 112 + index as i32 * (CARD_HEIGHT + CARD_GAP);
+                if top + CARD_HEIGHT > h - STATS_BAR_HEIGHT - 8 {
+                    break;
+                }
                 self.card_rects.push((
                     name.clone(),
                     url.clone(),
                     RECT {
-                        left: 18,
+                        left: 16,
                         top,
-                        right: SIDEBAR_WIDTH - 18,
+                        right: SIDEBAR_WIDTH - 16,
                         bottom: top + CARD_HEIGHT,
                     },
                 ));
@@ -506,37 +682,55 @@ impl App {
         }
 
         unsafe {
-            MoveWindow(self.min_button, w - 156, 8, 36, 28, TRUE);
-            MoveWindow(self.fullscreen_button, w - 112, 8, 36, 28, TRUE);
-            MoveWindow(self.close_button, w - 68, 8, 36, 28, TRUE);
-            MoveWindow(self.library_button, w - 300, 8, 132, 28, TRUE);
-            MoveWindow(self.settings_button, 18, h - 62, 48, 48, TRUE);
-            if self.launch_mode {
-                MoveWindow(self.launch_title, start_x, 154, controls_width, 28, TRUE);
-                MoveWindow(self.launch_hint, start_x, 192, controls_width, 24, TRUE);
-                MoveWindow(self.launch_url, start_x, 244, input_width, 40, TRUE);
-                MoveWindow(self.paste_button, start_x + input_width + 10, 244, 110, 40, TRUE);
-                MoveWindow(self.launch_button, start_x + input_width + 130, 244, 110, 40, TRUE);
-            }
+            MoveWindow(self.min_button, w - 152, 8, 36, 28, TRUE);
+            MoveWindow(self.fullscreen_button, w - 108, 8, 36, 28, TRUE);
+            MoveWindow(self.close_button, w - 64, 8, 36, 28, TRUE);
+            MoveWindow(self.hide_ui_button, w - 252, 8, 88, 28, TRUE);
+            MoveWindow(self.library_button, w - 394, 8, 132, 28, TRUE);
+            MoveWindow(
+                self.settings_button,
+                18,
+                h - STATS_BAR_HEIGHT - 56,
+                44,
+                44,
+                TRUE,
+            );
+            MoveWindow(self.launch_title, start_x, 154, controls_width, 28, TRUE);
+            MoveWindow(self.launch_hint, start_x, 192, controls_width, 28, TRUE);
+            MoveWindow(self.launch_url, start_x, 244, input_width, 40, TRUE);
+            MoveWindow(self.paste_button, start_x + input_width + 10, 244, 110, 40, TRUE);
+            MoveWindow(self.launch_button, start_x + input_width + 130, 244, 130, 40, TRUE);
+            MoveWindow(self.status_label, content_x, TITLE_HEIGHT + 5, content_width, 24, TRUE);
             if self.browser_hwnd.is_null() {
                 self.browser_hwnd = self.api.browser_hwnd();
             }
-            if !self.browser_hwnd.is_null() && self.api.stats().browser_ready != 0 {
-                MoveWindow(
-                    self.browser_hwnd,
-                    0,
-                    TITLE_HEIGHT,
-                    w,
-                    (h - TITLE_HEIGHT - STATS_BAR_HEIGHT).max(1),
-                    TRUE,
-                );
+            if !self.browser_hwnd.is_null() {
+                let (x, y, browser_w, browser_h) = if self.ui_hidden {
+                    (0, 0, w, h)
+                } else if !self.launch_mode {
+                    (
+                        SIDEBAR_WIDTH,
+                        TITLE_HEIGHT + STATUS_HEIGHT,
+                        (w - SIDEBAR_WIDTH).max(1),
+                        (h - TITLE_HEIGHT - STATUS_HEIGHT - STATS_BAR_HEIGHT).max(1),
+                    )
+                } else {
+                    (0, TITLE_HEIGHT, w, (h - TITLE_HEIGHT - STATS_BAR_HEIGHT).max(1))
+                };
+                MoveWindow(self.browser_hwnd, x, y, browser_w, browser_h, TRUE);
             }
         }
+        self.update_visibility();
     }
 
-    fn show_launch(&mut self) {
-        self.launch_mode = true;
-        hide(self.library_button);
+    fn update_visibility(&mut self) {
+        let chrome = !self.ui_hidden;
+        set_visible(self.min_button, chrome);
+        set_visible(self.fullscreen_button, chrome);
+        set_visible(self.close_button, chrome);
+        set_visible(self.hide_ui_button, chrome);
+        set_visible(self.library_button, chrome && !self.launch_mode);
+        set_visible(self.settings_button, chrome && !self.settings_open);
         for hwnd in [
             self.launch_title,
             self.launch_hint,
@@ -544,32 +738,38 @@ impl App {
             self.paste_button,
             self.launch_button,
         ] {
-            show(hwnd);
+            set_visible(hwnd, chrome && self.launch_mode);
         }
+        set_visible(self.status_label, chrome && !self.launch_mode);
+        self.settings.set_visible(chrome && self.settings_open);
+        // Hiding the native interface must not hide the game itself. The browser
+        // is moved to the full client area by layout() in that mode.
+        set_visible(
+            self.browser_hwnd,
+            !self.launch_mode && !self.browser_hwnd.is_null(),
+        );
+    }
+
+    fn show_launch(&mut self) {
+        self.launch_mode = true;
+        self.returning_to_library = false;
+        self.last_load_state = -1;
+        self.error_reported = false;
+        set_window_text(self.status_label, "");
+        self.layout();
         unsafe {
             SetFocus(self.launch_url);
         }
-        self.layout();
     }
 
     fn hide_launch(&mut self) {
         self.launch_mode = false;
         self.returning_to_library = false;
-        show(self.library_button);
-        self.card_rects.clear();
-        for hwnd in [
-            self.launch_title,
-            self.launch_hint,
-            self.launch_url,
-            self.paste_button,
-            self.launch_button,
-        ] {
-            hide(hwnd);
-        }
+        self.layout();
     }
 
     fn paste_url(&mut self) {
-        if !self.launch_mode {
+        if !self.launch_mode || self.ui_hidden {
             return;
         }
         unsafe {
@@ -586,18 +786,23 @@ impl App {
         let normalized = match normalize_url(url) {
             Ok(url) => url,
             Err(error) => {
-                message_box(self.hwnd, &error, "Vortex", MB_ICONWARNING);
+                self.report_error("Некорректная ссылка", &localize_error(&error));
                 return;
             }
         };
-        if let Err(error) = self.store.profile_for_url(&normalized) {
-            message_box(self.hwnd, &error, "Vortex profiles", MB_ICONERROR);
-            return;
-        }
+        let profile = match self.store.profile_for_url(&normalized) {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.report_error("Не удалось сохранить профиль", &localize_error(&error));
+                return;
+            }
+        };
+        self.profile = profile.clone();
         set_window_text(
             self.launch_hint,
-            "Card saved locally. Click Open game when you are ready.",
+            "Карточка сохранена локально. Нажмите «Запустить», чтобы открыть игру.",
         );
+        self.log(&format!("Сохранена карточка: {}", normalized));
         self.layout();
         unsafe {
             InvalidateRect(self.hwnd, null(), FALSE);
@@ -613,31 +818,33 @@ impl App {
             .map(|(_, url, _)| url.clone())
     }
 
-    fn ensure_cef_initialized(&mut self) -> Result<(), String> {
+    fn ensure_cef_initialized(&mut self, profile: &GameProfile) -> Result<(), String> {
         if self.cef_initialized {
             return Ok(());
         }
         if !self.api.sandbox_available() && !self.allow_no_sandbox {
-            return Err("CEF sandbox support is unavailable. Refusing to start unsandboxed.".into());
+            return Err("CEF sandbox недоступен. Незашифрованный запуск запрещён.".into());
         }
         let cache = self.data_dir.join("Cache");
         let root = self.data_dir.join("User Data");
         let log = self.data_dir.join("cef.log");
-        std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        let switches = self.profile.to_switches().join("\n");
-        self.api.initialize(&cache, &root, &log, &switches, self.allow_no_sandbox)?;
+        std::fs::create_dir_all(&cache)
+            .map_err(|e| format!("Не удалось создать кэш: {e}"))?;
+        std::fs::create_dir_all(&root)
+            .map_err(|e| format!("Не удалось создать профиль CEF: {e}"))?;
+        let switches = profile.to_switches().join("\n");
+        self.api
+            .initialize(&cache, &root, &log, &switches, self.allow_no_sandbox)
+            .map_err(|error| format!("Не удалось инициализировать CEF: {error}"))?;
         self.active_switches = switches;
         self.cef_initialized = true;
-        if let Err(error) = process::set_priority(self.profile.process_priority) {
-            message_box(self.hwnd, &error, "Vortex", MB_ICONWARNING);
+        if let Err(error) = process::set_priority(profile.process_priority) {
+            self.log(&format!("Не удалось задать приоритет: {error}"));
         }
-        // Windows documents that this preference is applied when the process starts.
-        // It is applied here for the next launch; the current CEF GPU process is not
-        // falsely reported as having changed adapters.
-        if let Err(error) = process::apply_gpu_preference(self.profile.gpu_preference) {
-            message_box(self.hwnd, &error, "Vortex GPU preference", MB_ICONWARNING);
+        if let Err(error) = process::apply_gpu_preference(profile.gpu_preference) {
+            self.log(&format!("Не удалось сохранить предпочтение GPU: {error}"));
         }
+        self.log("CEF инициализирован; журнал: cef.log");
         Ok(())
     }
 
@@ -645,29 +852,34 @@ impl App {
         let normalized = match normalize_url(url) {
             Ok(url) => url,
             Err(error) => {
-                message_box(self.hwnd, &error, "Vortex", MB_ICONWARNING);
+                self.report_error("Некорректная ссылка", &localize_error(&error));
                 return;
             }
         };
         let profile = match self.store.profile_for_url(&normalized) {
             Ok(profile) => profile,
             Err(error) => {
-                message_box(self.hwnd, &error, "Vortex profiles", MB_ICONERROR);
+                self.report_error("Не удалось открыть профиль", &localize_error(&error));
                 return;
             }
         };
+        let stats = self.api.stats();
+        if stats.browser_ready != 0 || stats.browser_pending != 0 {
+            self.pending_launch = Some(normalized);
+            self.show_library();
+            return;
+        }
         let switches = profile.to_switches().join("\n");
         if self.cef_initialized && switches != self.active_switches {
-            message_box(
-                self.hwnd,
-                "This profile changes Chromium launch flags. Close Vortex and start it again to apply the profile. Your current game was not replaced.",
-                "Restart required",
-                MB_ICONINFORMATION,
+            self.report_error(
+                "Перезапуск требуется",
+                "Этот профиль меняет флаги Chromium. Закройте Vortex и запустите его заново.",
             );
             return;
         }
-        if let Err(error) = self.ensure_cef_initialized() {
-            message_box(self.hwnd, &error, "Vortex CEF", MB_ICONERROR);
+        if let Err(error) = self.ensure_cef_initialized(&profile) {
+            self.report_error("Ошибка CEF", &error);
+            set_window_text(self.status_label, &error);
             return;
         }
         let webgl = profile.hardware_acceleration
@@ -678,24 +890,32 @@ impl App {
             webgl,
             profile.monitor,
         ) {
-            message_box(self.hwnd, &error, "Vortex CEF", MB_ICONERROR);
+            self.report_error("Не удалось открыть игру", &error);
+            set_window_text(self.status_label, &error);
             return;
         }
-        self.profile = profile;
+        self.profile = profile.clone();
         self.hide_launch();
         self.last_title.clear();
-        self.last_fullscreen = false;
+        self.last_cef_fullscreen = false;
+        self.fullscreen_from_cef = false;
+        self.last_load_state = 0;
+        self.error_reported = false;
+        set_window_text(self.status_label, "Загрузка игры…");
+        self.log(&format!("Запуск: {}", normalized));
         self.layout();
     }
 
     fn show_library(&mut self) {
-        if self.launch_mode || self.returning_to_library || self.closing {
+        if self.launch_mode || self.closing {
             return;
         }
-        self.returning_to_library = true;
-        if self.api.stats().browser_ready != 0 {
-            // Force-close only this CEF browser; the CEF process and saved
-            // profiles stay alive so another card can be opened immediately.
+        if self.settings_open {
+            self.close_settings();
+        }
+        let stats = self.api.stats();
+        if stats.browser_ready != 0 || stats.browser_pending != 0 {
+            self.returning_to_library = true;
             self.api.close_browser(true);
         } else {
             self.finish_library();
@@ -711,7 +931,13 @@ impl App {
         }
         self.browser_hwnd = null_mut();
         self.last_title.clear();
+        self.last_cef_fullscreen = false;
+        self.fullscreen_from_cef = false;
+        let pending = self.pending_launch.take();
         self.show_launch();
+        if let Some(url) = pending {
+            self.launch(&url);
+        }
     }
 
     fn request_close(&mut self) {
@@ -719,7 +945,9 @@ impl App {
             return;
         }
         self.closing = true;
-        if self.api.stats().browser_ready != 0 {
+        self.closing_since = Some(Instant::now());
+        let stats = self.api.stats();
+        if stats.browser_ready != 0 || stats.browser_pending != 0 {
             self.api.close_browser(false);
         } else {
             unsafe {
@@ -728,43 +956,72 @@ impl App {
         }
     }
 
-    fn toggle_fullscreen(&mut self) {
-        if self.fullscreen {
-            let rect = self.saved_rect;
+    fn set_fullscreen(&mut self, enabled: bool, from_cef: bool) {
+        if self.fullscreen == enabled {
+            if from_cef {
+                self.fullscreen_from_cef = true;
+            }
+            return;
+        }
+        if enabled {
             unsafe {
+                GetWindowRect(self.hwnd, &mut self.saved_rect);
+                self.saved_style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
+                let mut info: MONITORINFO = zeroed();
+                info.cbSize = size_of::<MONITORINFO>() as u32;
+                let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                let rect = if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != FALSE {
+                    info.rcMonitor
+                } else {
+                    let mut work: RECT = zeroed();
+                    if SystemParametersInfoW(
+                        SPI_GETWORKAREA,
+                        0,
+                        &mut work as *mut RECT as *mut c_void,
+                        FALSE,
+                    ) == FALSE
+                    {
+                        work = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+                    }
+                    work
+                };
+                SetWindowLongPtrW(self.hwnd, GWL_STYLE, WS_POPUP as isize);
                 SetWindowPos(
                     self.hwnd,
-                    null_mut(),
+                    HWND_TOPMOST_VALUE as HWND,
                     rect.left,
                     rect.top,
                     rect.right - rect.left,
                     rect.bottom - rect.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                ShowWindow(self.hwnd, SW_RESTORE);
-            }
-            self.fullscreen = false;
-        } else {
-            unsafe {
-                GetWindowRect(self.hwnd, &mut self.saved_rect);
-                let mut work: RECT = zeroed();
-                if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut c_void, FALSE) == FALSE {
-                    work = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
-                }
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST_VALUE as HWND,
-                    0,
-                    0,
-                    work.right - work.left,
-                    work.bottom - work.top,
-                    SWP_SHOWWINDOW,
+                    SWP_FRAMECHANGED | SWP_SHOWWINDOW,
                 );
             }
             self.fullscreen = true;
+            self.fullscreen_from_cef = from_cef;
+        } else {
+            unsafe {
+                SetWindowLongPtrW(self.hwnd, GWL_STYLE, self.saved_style);
+                SetWindowPos(
+                    self.hwnd,
+                    null_mut(),
+                    self.saved_rect.left,
+                    self.saved_rect.top,
+                    self.saved_rect.right - self.saved_rect.left,
+                    self.saved_rect.bottom - self.saved_rect.top,
+                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW,
+                );
+            }
+            self.fullscreen = false;
+            self.fullscreen_from_cef = false;
         }
-        self.last_fullscreen = self.fullscreen;
         self.layout();
+        unsafe {
+            InvalidateRect(self.hwnd, null(), FALSE);
+        }
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        self.set_fullscreen(!self.fullscreen, false);
     }
 
     fn on_timer(&mut self) {
@@ -776,25 +1033,64 @@ impl App {
             let title = self.api.title();
             if !title.is_empty() && title != self.last_title {
                 self.last_title = title.clone();
-                set_window_text(self.hwnd, &format!("{}  —  Vortex", title));
+                set_window_text(self.hwnd, &format!("{} — Vortex", title));
             }
-            if stats.fullscreen != self.last_fullscreen as i32 {
-                // Web content fullscreen is reflected in the native window as well.
-                self.last_fullscreen = stats.fullscreen != 0;
-                if self.last_fullscreen != self.fullscreen {
-                    self.toggle_fullscreen();
+            let cef_fullscreen = stats.fullscreen != 0;
+            if cef_fullscreen != self.last_cef_fullscreen {
+                self.last_cef_fullscreen = cef_fullscreen;
+                if cef_fullscreen && !self.fullscreen {
+                    self.set_fullscreen(true, true);
+                } else if !cef_fullscreen && self.fullscreen && self.fullscreen_from_cef {
+                    self.set_fullscreen(false, false);
                 }
             }
+            if stats.load_state != self.last_load_state {
+                self.last_load_state = stats.load_state;
+                match stats.load_state {
+                    0 => set_window_text(self.status_label, "Загрузка игры…"),
+                    1 => set_window_text(self.status_label, "Игра запущена"),
+                    _ => set_window_text(self.status_label, "Ошибка загрузки"),
+                }
+            }
+            if stats.load_state == 2 && !self.error_reported {
+                self.error_reported = true;
+                let error = self.api.error();
+                let error = if error.is_empty() {
+                    format!("CEF error code {}", stats.last_error)
+                } else {
+                    error
+                };
+                self.log(&error);
+                set_window_text(self.status_label, &error);
+                message_box(self.hwnd, &error, "Vortex — ошибка загрузки", MB_ICONERROR);
+            }
+        } else if stats.browser_pending != 0 && !self.launch_mode {
+            set_window_text(self.status_label, "Создание окна игры…");
         }
-        if self.returning_to_library && !self.closing && stats.browser_ready == 0 {
+
+        if self.returning_to_library
+            && !self.closing
+            && stats.browser_ready == 0
+            && stats.browser_pending == 0
+        {
             self.finish_library();
             return;
         }
-        if self.closing && stats.browser_ready == 0 {
-            unsafe {
-                DestroyWindow(self.hwnd);
+        if self.closing {
+            if stats.browser_ready == 0 && stats.browser_pending == 0 {
+                unsafe {
+                    DestroyWindow(self.hwnd);
+                }
+                return;
             }
-            return;
+            if self.closing_since.is_some_and(|since| since.elapsed() > Duration::from_secs(5)) {
+                // Do not leave the user trapped in a broken CEF close
+                // handshake. The run() cleanup will close/shutdown CEF.
+                unsafe {
+                    DestroyWindow(self.hwnd);
+                }
+                return;
+            }
         }
         if self.last_update.elapsed() >= Duration::from_millis(500) {
             self.last_update = Instant::now();
@@ -830,29 +1126,29 @@ impl App {
         }
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
-        fill_rect(dc, rect, RGB_WARM_BACKGROUND);
+        let p = palette(self.theme);
+        if self.ui_hidden {
+            fill_rect(dc, rect, rgb(0x08, 0x0B, 0x10));
+            unsafe {
+                EndPaint(self.hwnd, &paint);
+            }
+            return;
+        }
+        fill_gradient(dc, rect, p.background, p.secondary);
         fill_rect(
             dc,
             RECT { left: 0, top: 0, right: w, bottom: TITLE_HEIGHT },
-            RGB_WARM_PANEL,
+            p.panel,
         );
         fill_rect(
             dc,
             RECT { left: 0, top: TITLE_HEIGHT, right: w, bottom: TITLE_HEIGHT + 1 },
-            RGB_WARM_BORDER,
+            p.border,
         );
-        draw_text(dc, 20, 10, "Vortex", self.title_font, RGB_WARM_TEXT, 150);
-        draw_text(
-            dc,
-            112,
-            14,
-            "NATIVE GAME LIBRARY",
-            self.font,
-            RGB_WARM_MUTED,
-            260,
-        );
+        draw_text(dc, 20, 11, "Vortex", self.title_font, p.text, 150);
+        draw_text(dc, 130, 15, "НАТИВНАЯ БИБЛИОТЕКА", self.font, p.muted, 250);
 
-        if self.launch_mode {
+        if !self.settings_open {
             fill_rect(
                 dc,
                 RECT {
@@ -861,41 +1157,17 @@ impl App {
                     right: SIDEBAR_WIDTH,
                     bottom: (h - STATS_BAR_HEIGHT).max(TITLE_HEIGHT),
                 },
-                RGB_WARM_SIDEBAR,
+                p.sidebar,
             );
-            draw_text(dc, 24, 68, "YOUR GAMES", self.title_font, RGB_WARM_TEXT, 240);
-            draw_text(dc, 24, 94, "Saved locally", self.font, RGB_WARM_MUTED, 240);
+            draw_text(dc, 22, 64, "Мои игры", self.title_font, p.text, 290);
+            draw_text(dc, 22, 90, "История сохраняется локально", self.font, p.muted, 290);
             if self.card_rects.is_empty() {
-                draw_text(
-                    dc,
-                    24,
-                    142,
-                    "No saved games yet",
-                    self.font,
-                    RGB_WARM_TEXT,
-                    240,
-                );
-                draw_text(
-                    dc,
-                    24,
-                    174,
-                    "Paste a link to create",
-                    self.font,
-                    RGB_WARM_MUTED,
-                    240,
-                );
-                draw_text(
-                    dc,
-                    24,
-                    198,
-                    "your first card.",
-                    self.font,
-                    RGB_WARM_MUTED,
-                    240,
-                );
+                draw_text(dc, 22, 142, "Пока нет сохранённых игр", self.font, p.text, 290);
+                draw_text(dc, 22, 174, "Вставьте ссылку справа,", self.font, p.muted, 290);
+                draw_text(dc, 22, 198, "чтобы создать первую карточку.", self.font, p.muted, 290);
             }
             for (name, url, card) in &self.card_rects {
-                fill_rect(dc, *card, RGB_WARM_CARD);
+                fill_rect(dc, *card, p.card);
                 fill_rect(
                     dc,
                     RECT {
@@ -904,9 +1176,17 @@ impl App {
                         right: card.left + 5,
                         bottom: card.bottom,
                     },
-                    RGB_WARM_ACCENT,
+                    p.accent,
                 );
-                draw_text(dc, card.left + 18, card.top + 15, name, self.title_font, RGB_WARM_TEXT, card.right - card.left - 34);
+                draw_text(
+                    dc,
+                    card.left + 18,
+                    card.top + 13,
+                    name,
+                    self.title_font,
+                    p.text,
+                    card.right - card.left - 34,
+                );
                 let host = url
                     .split_once("://")
                     .map(|(_, rest)| rest)
@@ -914,32 +1194,80 @@ impl App {
                     .split(|c| matches!(c, '/' | '?' | '#'))
                     .next()
                     .unwrap_or(url);
-                draw_text(dc, card.left + 18, card.top + 49, host, self.font, RGB_WARM_MUTED, card.right - card.left - 34);
-                draw_text(dc, card.left + 18, card.top + 76, "Saved game  ·  Click to open", self.font, RGB_WARM_ACCENT, card.right - card.left - 34);
+                draw_text(
+                    dc,
+                    card.left + 18,
+                    card.top + 43,
+                    host,
+                    self.font,
+                    p.muted,
+                    card.right - card.left - 34,
+                );
+                draw_text(
+                    dc,
+                    card.left + 18,
+                    card.top + 67,
+                    "Сохранено · нажмите, чтобы открыть",
+                    self.font,
+                    p.accent,
+                    card.right - card.left - 34,
+                );
             }
+        } else {
+            fill_rect(
+                dc,
+                RECT {
+                    left: 0,
+                    top: TITLE_HEIGHT,
+                    right: SIDEBAR_WIDTH,
+                    bottom: (h - STATS_BAR_HEIGHT).max(TITLE_HEIGHT),
+                },
+                p.sidebar,
+            );
+        }
+
+        if self.launch_mode {
+            let content = RECT {
+                left: SIDEBAR_WIDTH,
+                top: TITLE_HEIGHT,
+                right: w,
+                bottom: h - STATS_BAR_HEIGHT,
+            };
+            fill_gradient(dc, content, p.panel, p.background);
             draw_text(
                 dc,
                 SIDEBAR_WIDTH + 28,
                 104,
-                "NATIVE CEF RUNTIME  /  LOCAL PROFILES  /  SANDBOXED",
+                "ЛОКАЛЬНЫЙ ПРОФИЛЬ  /  CEF  /  БЕЗ ВКЛАДОК",
                 self.font,
-                RGB_WARM_MUTED,
+                p.muted,
                 w - SIDEBAR_WIDTH - 56,
+            );
+        } else {
+            fill_rect(
+                dc,
+                RECT {
+                    left: SIDEBAR_WIDTH,
+                    top: TITLE_HEIGHT,
+                    right: w,
+                    bottom: h - STATS_BAR_HEIGHT,
+                },
+                p.panel,
             );
         }
 
-        // The bottom strip stays outside the CEF child window, so it remains
-        // visible while a game is running and never covers the page content.
+        // The strip is outside the CEF child window, so it remains visible
+        // while the game loads and while it is running.
         let bar_top = h - STATS_BAR_HEIGHT;
         fill_rect(
             dc,
             RECT { left: 0, top: bar_top, right: w, bottom: h },
-            RGB_WARM_PANEL,
+            p.panel,
         );
         fill_rect(
             dc,
             RECT { left: 0, top: bar_top, right: w, bottom: bar_top + 1 },
-            RGB_WARM_BORDER,
+            p.border,
         );
         let fps = if self.profile.monitor && !self.launch_mode && self.metrics.fps > 0 {
             format!("{} FPS", self.metrics.fps)
@@ -957,18 +1285,17 @@ impl App {
             .map(|value| format!("{value:.0}%"))
             .unwrap_or_else(|| {
                 if self.metrics.frame_time_ms > 0.0 {
-                    format!("{:.1} ms", self.metrics.frame_time_ms)
+                    format!("{:.1} мс", self.metrics.frame_time_ms)
                 } else {
                     "—".to_string()
                 }
             });
-        let ram = self
-            .metrics
-            .ram_percent
-            .map(|value| format!("{value:.0}%  ·  {} MB", self.metrics.memory_mb))
-            .unwrap_or_else(|| format!("—  ·  {} MB", self.metrics.memory_mb));
+        let ram = match self.metrics.ram_percent {
+            Some(percent) => format!("{} МБ · {}%", self.metrics.memory_mb, percent as i32),
+            None => format!("{} МБ", self.metrics.memory_mb),
+        };
         let values = [fps, cpu, gpu, ram];
-        let labels = ["FPS", "CPU", "GPU FRAME", "RAM"];
+        let labels = ["FPS", "ЦП", "GPU / кадр", "ОП / процесс"];
         let first_x = 90;
         let column_width = ((w - first_x - 18) / 4).max(1);
         for (index, (label, value)) in labels.iter().zip(values.iter()).enumerate() {
@@ -977,11 +1304,11 @@ impl App {
                 fill_rect(
                     dc,
                     RECT { left: x - 12, top: bar_top + 14, right: x - 11, bottom: h - 14 },
-                    RGB_WARM_BORDER,
+                    p.border,
                 );
             }
-            draw_text(dc, x, bar_top + 12, label, self.font, RGB_WARM_MUTED, column_width - 20);
-            draw_text(dc, x, bar_top + 39, value, self.title_font, RGB_WARM_TEXT, column_width - 20);
+            draw_text(dc, x, bar_top + 12, label, self.font, p.muted, column_width - 20);
+            draw_text(dc, x, bar_top + 39, value, self.title_font, p.text, column_width - 20);
         }
         unsafe {
             EndPaint(self.hwnd, &paint);
@@ -989,6 +1316,9 @@ impl App {
     }
 
     fn hit_test(&self, lparam: LPARAM) -> i32 {
+        if self.ui_hidden {
+            return HTCLIENT;
+        }
         let x = (lparam as u64 & 0xffff) as u16 as i16 as i32;
         let y = ((lparam as u64 >> 16) & 0xffff) as u16 as i16 as i32;
         let mut point = POINT { x, y };
@@ -1001,10 +1331,22 @@ impl App {
         }
         let border = 5;
         if point.x < rect.left + border {
-            return if point.y < rect.top + border { HTTOPLEFT } else if point.y > rect.bottom - border { HTBOTTOMLEFT } else { HTLEFT };
+            return if point.y < rect.top + border {
+                HTTOPLEFT
+            } else if point.y > rect.bottom - border {
+                HTBOTTOMLEFT
+            } else {
+                HTLEFT
+            };
         }
         if point.x > rect.right - border {
-            return if point.y < rect.top + border { HTTOPRIGHT } else if point.y > rect.bottom - border { HTBOTTOMRIGHT } else { HTRIGHT };
+            return if point.y < rect.top + border {
+                HTTOPRIGHT
+            } else if point.y > rect.bottom - border {
+                HTBOTTOMRIGHT
+            } else {
+                HTRIGHT
+            };
         }
         if point.y < rect.top + border {
             return HTTOP;
@@ -1012,74 +1354,228 @@ impl App {
         if point.y > rect.bottom - border {
             return HTBOTTOM;
         }
-        if point.y < rect.top + TITLE_HEIGHT {
-            HTCAPTION
-        } else {
-            HTCLIENT
-        }
+        if point.y < rect.top + TITLE_HEIGHT { HTCAPTION } else { HTCLIENT }
     }
 
     fn open_settings(&mut self) {
-        if unsafe { !SETTINGS_STATE.is_null() } {
-            return;
+        if self.ui_hidden {
+            self.toggle_ui_visibility();
         }
-        let mut dialog = Box::new(SettingsDialog::new(
-            self.hwnd,
-            self.profile.clone(),
-            self.store.path().to_path_buf(),
-        ));
-        unsafe {
-            SETTINGS_STATE = (&mut *dialog) as *mut SettingsDialog;
-        }
-        if !dialog.create() {
-            unsafe {
-                SETTINGS_STATE = null_mut();
-            }
-            return;
-        }
-        // The window procedure owns this allocation until WM_DESTROY.
-        let _ = Box::into_raw(dialog);
-    }
-
-    fn profile_saved(&mut self, pointer: LPARAM) {
-        if pointer == 0 {
-            return;
-        }
-        let profile = unsafe { Box::from_raw(pointer as *mut GameProfile) };
-        if let Err(error) = self.store.upsert((*profile).clone()) {
-            message_box(self.hwnd, &error, "Vortex profiles", MB_ICONERROR);
-            return;
-        }
-        if let Err(error) = process::set_priority(profile.process_priority) {
-            message_box(self.hwnd, &error, "Vortex", MB_ICONWARNING);
-        }
-        if let Err(error) = process::apply_gpu_preference(profile.gpu_preference) {
-            message_box(self.hwnd, &error, "Vortex GPU preference", MB_ICONWARNING);
-        }
-        let switches = profile.to_switches().join("\n");
-        self.profile = (*profile).clone();
+        self.settings_open = true;
+        self.settings.populate(&self.profile, self.theme);
         self.layout();
         unsafe {
-            InvalidateRect(self.hwnd, null(), FALSE);
+            SetFocus(self.settings.name_edit);
         }
+    }
+
+    fn close_settings(&mut self) {
+        self.settings_open = false;
+        self.layout();
+        if self.launch_mode {
+            unsafe {
+                SetFocus(self.launch_url);
+            }
+        }
+    }
+
+    fn save_settings(&mut self) {
+        let updated = match self.settings.read_profile() {
+            Ok(profile) => profile,
+            Err(error) => {
+                message_box(self.hwnd, &error, "Vortex — настройки", MB_ICONWARNING);
+                return;
+            }
+        };
+        let new_theme = self.settings.selected_theme();
+        if let Err(error) = self.store.upsert(updated.clone()) {
+            self.report_error("Не удалось сохранить настройки", &localize_error(&error));
+            return;
+        }
+        self.profile = updated.clone();
+        self.settings.profile = updated.clone();
+        self.theme = new_theme;
+        let preferences = UiPreferences { theme: new_theme };
+        if let Err(error) = preferences.save(&self.preferences_path) {
+            self.log(&format!("Не удалось сохранить тему: {error}"));
+        }
+        self.update_brushes();
+        if let Err(error) = process::set_priority(updated.process_priority) {
+            self.log(&format!("Не удалось задать приоритет: {error}"));
+        }
+        if let Err(error) = process::apply_gpu_preference(updated.gpu_preference) {
+            self.log(&format!("Не удалось сохранить предпочтение GPU: {error}"));
+        }
+        let switches = updated.to_switches().join("\n");
         if self.cef_initialized && switches != self.active_switches {
             message_box(
                 self.hwnd,
-                "Profile saved. Restart Vortex to apply its Chromium graphics flags.",
-                "Restart required",
+                "Настройки сохранены. Перезапустите Vortex, чтобы применить флаги графики.",
+                "Vortex — перезапуск",
                 MB_ICONINFORMATION,
             );
         }
+        self.log("Настройки сохранены");
+        self.close_settings();
+        unsafe {
+            InvalidateRect(self.hwnd, null(), FALSE);
+        }
+    }
+
+    fn show_log(&mut self) {
+        let mut text = self.api.log();
+        let local = std::fs::read_to_string(self.data_dir.join("vortex-ui.log"))
+            .unwrap_or_default();
+        if !local.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str("--- Vortex UI ---\n");
+            text.push_str(&local);
+        }
+        if text.trim().is_empty() {
+            text = "Журнал пока пуст. Ошибки CEF и загрузки появятся здесь.".into();
+        }
+        // Keep MessageBox responsive even after a noisy page.
+        if text.len() > 12000 {
+            let mut start = text.len() - 12000;
+            while start < text.len() && !text.is_char_boundary(start) {
+                start += 1;
+            }
+            text = format!("…\n{}", &text[start..]);
+        }
+        message_box(self.hwnd, &text, "Vortex — журнал CEF", MB_ICONINFORMATION);
+    }
+
+    fn toggle_ui_visibility(&mut self) {
+        self.ui_hidden = !self.ui_hidden;
+        self.log(if self.ui_hidden {
+            "Интерфейс скрыт. Ctrl+H вернёт его."
+        } else {
+            "Интерфейс восстановлен."
+        });
+        self.layout();
+        unsafe {
+            InvalidateRect(self.hwnd, null(), FALSE);
+            if self.ui_hidden && !self.browser_hwnd.is_null() {
+                SetFocus(self.browser_hwnd);
+            } else if self.launch_mode {
+                SetFocus(self.launch_url);
+            }
+        }
+    }
+
+    fn register_hotkeys(&mut self) {
+        for (id, modifiers, key) in HOTKEYS {
+            if unsafe { RegisterHotKeyW(self.hwnd, *id, *modifiers, *key) } == FALSE {
+                self.log(&format!("Не удалось зарегистрировать горячую клавишу {id}: {}", unsafe {
+                    GetLastError()
+                }));
+            }
+        }
+    }
+
+    fn unregister_hotkeys(&mut self) {
+        for (id, _, _) in HOTKEYS {
+            unsafe {
+                UnregisterHotKeyW(self.hwnd, *id);
+            }
+        }
+    }
+
+    fn handle_hotkey(&mut self, id: i32) -> bool {
+        match id {
+            HOTKEY_F11 => self.toggle_fullscreen(),
+            HOTKEY_SETTINGS => {
+                if self.settings_open { self.close_settings() } else { self.open_settings() }
+            }
+            HOTKEY_LIBRARY => self.show_library(),
+            HOTKEY_HIDE_UI => self.toggle_ui_visibility(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn report_error(&mut self, title: &str, error: &str) {
+        self.log(&format!("{title}: {error}"));
+        message_box(self.hwnd, error, title, MB_ICONERROR);
+    }
+
+    fn log(&self, message: &str) {
+        eprintln!("[Vortex] {message}");
+        if std::fs::create_dir_all(&self.data_dir).is_err() {
+            return;
+        }
+        if let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.data_dir.join("vortex-ui.log"))
+        {
+            let _ = writeln!(file, "{message}");
+        }
+    }
+
+    fn is_settings_command(&self, id: i32) -> bool {
+        matches!(
+            id,
+            ID_PROFILE_NAME
+                | ID_BACKEND
+                | ID_GPU
+                | ID_FRAME
+                | ID_VSYNC
+                | ID_LOW_LATENCY
+                | ID_HARDWARE
+                | ID_WEBGPU
+                | ID_PRIORITY
+                | ID_CACHE
+                | ID_SHADER
+                | ID_CACHE_SIZE
+                | ID_MONITOR
+                | ID_BACKGROUND
+                | ID_UNSUPPORTED
+                | ID_THEME
+                | ID_RESOURCE_SAVER
+                | ID_LOG
+                | IDSave
+                | IDCancel
+                | IDAuto
+        )
     }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
         unsafe {
+            if !self.panel_brush.is_null() {
+                DeleteObject(self.panel_brush as HGDIOBJ);
+            }
+            if !self.edit_brush.is_null() {
+                DeleteObject(self.edit_brush as HGDIOBJ);
+            }
+            if !self.accent_brush.is_null() {
+                DeleteObject(self.accent_brush as HGDIOBJ);
+            }
             DeleteObject(self.font as HGDIOBJ);
             DeleteObject(self.title_font as HGDIOBJ);
         }
     }
+}
+
+fn localize_error(error: &str) -> String {
+    let mut result = error.to_string();
+    for (english, russian) in [
+        ("enter a game URL", "Введите ссылку на игру"),
+        ("URL contains whitespace or control characters", "Ссылка содержит пробелы или управляющие символы"),
+        ("only HTTP and HTTPS game URLs are allowed", "Разрешены только HTTP и HTTPS"),
+        ("URL must use HTTP or HTTPS", "Ссылка должна использовать HTTP или HTTPS"),
+        ("URL must contain a host and must not contain credentials", "Укажите хост без имени пользователя и пароля"),
+        ("invalid URL port", "Некорректный порт"),
+        ("invalid URL host", "Некорректный хост"),
+        ("Cache size must be a whole number of megabytes", "Размер кэша должен быть целым числом мегабайт"),
+    ] {
+        result = result.replace(english, russian);
+    }
+    result
 }
 
 unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1089,15 +1585,11 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
     let app = &mut *APP_STATE;
     match message {
         WM_CLOSE => {
-            if app.returning_to_library || app.closing {
-                // CEF sends this notification during its close handshake.
-                app.api.try_close_browser();
-            } else {
-                app.request_close();
-            }
+            app.request_close();
             0
         }
         WM_DESTROY => {
+            app.unregister_hotkeys();
             PostQuitMessage(0);
             0
         }
@@ -1117,7 +1609,7 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
             0
         }
         WM_LBUTTONDOWN => {
-            if app.launch_mode {
+            if !app.settings_open && !app.ui_hidden {
                 let x = (lparam as u32 & 0xffff) as u16 as i16 as i32;
                 let y = ((lparam as u32 >> 16) & 0xffff) as u16 as i16 as i32;
                 if let Some(url) = app.card_at(x, y) {
@@ -1134,31 +1626,33 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
                     0
                 }
                 VK_ESCAPE => {
-                    if app.fullscreen {
+                    if app.ui_hidden {
+                        app.toggle_ui_visibility();
+                    } else if app.fullscreen {
                         app.toggle_fullscreen();
+                    } else if app.settings_open {
+                        app.close_settings();
                     } else {
                         app.request_close();
                     }
                     0
                 }
                 _ if control && wparam == b'O' as usize => {
-                    app.open_settings();
+                    if app.settings_open { app.close_settings() } else { app.open_settings() }
                     0
                 }
                 _ if control && wparam == b'V' as usize => {
-                    app.paste_url();
-                    0
-                }
-                _ if control && wparam == b'L' as usize => {
                     if app.launch_mode {
-                        unsafe {
-                            SetFocus(app.launch_url);
-                        }
+                        app.paste_url();
                     }
                     0
                 }
                 _ if control && wparam == b'B' as usize => {
                     app.show_library();
+                    0
+                }
+                _ if control && wparam == b'H' as usize => {
+                    app.toggle_ui_visibility();
                     0
                 }
                 _ if control && wparam == VK_RETURN => {
@@ -1170,6 +1664,12 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
                 }
                 _ => DefWindowProcW(hwnd, message, wparam, lparam),
             }
+        }
+        WM_HOTKEY => {
+            if !app.handle_hotkey(wparam as i32) {
+                return DefWindowProcW(hwnd, message, wparam, lparam);
+            }
+            0
         }
         WM_NCHITTEST => app.hit_test(lparam) as LRESULT,
         WM_SYSCOMMAND => {
@@ -1186,26 +1686,63 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
         WM_COMMAND => {
             let id = (wparam & 0xffff) as i32;
             let notification = (wparam >> 16) as u32;
-            if notification == BN_CLICKED {
-                match id {
-                    IDClose => app.request_close(),
-                    IDMinimum => {
-                        ShowWindow(hwnd, SW_SHOWMINIMIZED);
+            if app.is_settings_command(id) {
+                if notification == BN_CLICKED {
+                    match id {
+                        IDSave => app.save_settings(),
+                        IDCancel => app.close_settings(),
+                        IDAuto => app.settings.auto_preset(),
+                        ID_LOG => app.show_log(),
+                        _ => {}
                     }
-                    IDFullscreen => app.toggle_fullscreen(),
-                    IDSettings => app.open_settings(),
-                    IDLibrary => app.show_library(),
-                    IDPaste => app.paste_url(),
-                    IDLaunch => {
+                }
+                return 0;
+            }
+            if notification != BN_CLICKED {
+                return DefWindowProcW(hwnd, message, wparam, lparam);
+            }
+            match id {
+                IDClose => app.request_close(),
+                IDMinimum => {
+                    ShowWindow(hwnd, SW_SHOWMINIMIZED);
+                }
+                IDFullscreen => app.toggle_fullscreen(),
+                IDHideUi => app.toggle_ui_visibility(),
+                IDSettings => {
+                    if app.settings_open { app.close_settings() } else { app.open_settings() }
+                }
+                IDLibrary => app.show_library(),
+                IDPaste => app.paste_url(),
+                IDLaunch => {
+                    if app.launch_mode {
                         let url = window_text(app.launch_url);
                         app.launch(&url);
                     }
-                    _ => return DefWindowProcW(hwnd, message, wparam, lparam),
                 }
-            } else {
-                return DefWindowProcW(hwnd, message, wparam, lparam);
+                _ => return DefWindowProcW(hwnd, message, wparam, lparam),
             }
             0
+        }
+        WM_CTLCOLORBTN | WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            let dc = wparam as HDC;
+            let p = palette(app.theme);
+            let (text_color, brush) = match message {
+                WM_CTLCOLORBTN => {
+                    let button_hwnd = lparam as HWND;
+                    if button_hwnd == app.paste_button || button_hwnd == app.launch_button {
+                        (p.on_accent, app.accent_brush)
+                    } else {
+                        (p.text, app.panel_brush)
+                    }
+                }
+                WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => (p.text, app.edit_brush),
+                _ => (p.text, app.panel_brush),
+            };
+            unsafe {
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, text_color);
+            }
+            brush as LRESULT
         }
         WM_APP_SETTINGS => {
             app.open_settings();
@@ -1220,253 +1757,184 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
             app.toggle_fullscreen();
             0
         }
-        WM_APP_PROFILE_SAVED => {
-            app.profile_saved(lparam);
-            0
-        }
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
     }
 }
 
-unsafe extern "system" fn settings_button_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    match message {
-        WM_PAINT => {
-            let mut paint: PAINTSTRUCT = zeroed();
-            let dc = BeginPaint(hwnd, &mut paint);
-            if !dc.is_null() {
-                let brush = CreateSolidBrush(RGB_WARM_ACCENT);
-                let old_brush = SelectObject(dc, brush as HGDIOBJ);
-                Ellipse(dc, 2, 2, 46, 46);
-                SelectObject(dc, old_brush);
-                DeleteObject(brush);
-                SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, RGB_WARM_ON_ACCENT);
-                let text = wide("V");
-                TextOutW(dc, 20, 13, text.as_ptr(), 1);
-                EndPaint(hwnd, &paint);
-            }
-            0
-        }
-        WM_LBUTTONDOWN => {
-            let parent = GetParent(hwnd);
-            PostMessageW(parent, WM_APP_SETTINGS, 0, 0);
-            0
-        }
-        _ => DefWindowProcW(hwnd, message, wparam, lparam),
-    }
-}
-
-const ID_PROFILE_NAME: i32 = 100;
-const ID_BACKEND: i32 = 101;
-const ID_GPU: i32 = 102;
-const ID_FRAME: i32 = 103;
-const ID_VSYNC: i32 = 104;
-const ID_LOW_LATENCY: i32 = 105;
-const ID_HARDWARE: i32 = 106;
-const ID_WEBGPU: i32 = 107;
-const ID_PRIORITY: i32 = 108;
-const ID_CACHE: i32 = 109;
-const ID_SHADER: i32 = 110;
-const ID_CACHE_SIZE: i32 = 111;
-const ID_MONITOR: i32 = 112;
-const ID_BACKGROUND: i32 = 113;
-const ID_UNSUPPORTED: i32 = 114;
-
-struct SettingsDialog {
-    parent: HWND,
+struct SettingsControls {
     profile: GameProfile,
-    path: PathBuf,
-    hwnd: HWND,
+    theme: UiTheme,
+    all: Vec<HWND>,
     name_edit: HWND,
     backend_combo: HWND,
     gpu_combo: HWND,
     frame_combo: HWND,
+    priority_combo: HWND,
+    cache_size_edit: HWND,
     vsync_check: HWND,
     low_latency_check: HWND,
     hardware_check: HWND,
     webgpu_check: HWND,
-    priority_combo: HWND,
     cache_check: HWND,
     shader_check: HWND,
-    cache_size_edit: HWND,
     monitor_check: HWND,
     background_check: HWND,
     unsupported_check: HWND,
+    resource_saver_check: HWND,
+    theme_combo: HWND,
 }
 
-impl SettingsDialog {
-    fn new(parent: HWND, profile: GameProfile, path: PathBuf) -> Self {
+impl SettingsControls {
+    fn new() -> Self {
         Self {
-            parent,
-            profile,
-            path,
-            hwnd: null_mut(),
+            profile: GameProfile::default(),
+            theme: UiTheme::Warm,
+            all: Vec::new(),
             name_edit: null_mut(),
             backend_combo: null_mut(),
             gpu_combo: null_mut(),
             frame_combo: null_mut(),
+            priority_combo: null_mut(),
+            cache_size_edit: null_mut(),
             vsync_check: null_mut(),
             low_latency_check: null_mut(),
             hardware_check: null_mut(),
             webgpu_check: null_mut(),
-            priority_combo: null_mut(),
             cache_check: null_mut(),
             shader_check: null_mut(),
-            cache_size_edit: null_mut(),
             monitor_check: null_mut(),
             background_check: null_mut(),
             unsupported_check: null_mut(),
+            resource_saver_check: null_mut(),
+            theme_combo: null_mut(),
         }
     }
 
-    fn create(&mut self) -> bool {
-        let class = wide(SETTINGS_CLASS);
-        let title = wide("Vortex settings");
-        self.hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                class.as_ptr(),
-                title.as_ptr(),
-                WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
-                160,
-                80,
-                660,
-                820,
-                null_mut(),
-                null_mut(),
-                instance(),
-                null_mut(),
-            )
-        };
-        if self.hwnd.is_null() {
-            return false;
+    fn create(&mut self, parent: HWND) {
+        let mut all = Vec::new();
+        macro_rules! track {
+            ($value:expr) => {{
+                let hwnd = $value;
+                all.push(hwnd);
+                hwnd
+            }};
         }
-        unsafe {
-            EnableWindow(self.parent, FALSE);
-        }
-        self.build_controls();
-        self.populate();
-        show(self.hwnd);
-        unsafe {
-            SetForegroundWindow(self.hwnd);
-        }
-        true
-    }
-
-    fn build_controls(&mut self) {
-        let title = label(self.hwnd, "PROFILE & RUNTIME", 24, 18, 500, 26);
+        let title = track!(label(parent, "Настройки", 18, TITLE_HEIGHT + 12, 250, 26));
         set_font(title, make_font(18, 700));
-        label(self.hwnd, "Profile name", 24, 62, 150, 24);
-        self.name_edit = edit(self.hwnd, "", ID_PROFILE_NAME, 190, 56, 420, 30);
-        label(self.hwnd, "Graphics backend", 24, 106, 150, 24);
-        self.backend_combo = combo(
-            self.hwnd,
+        track!(button(parent, "×", IDCancel, 292, TITLE_HEIGHT + 10, 34, 26));
+
+        track!(label(parent, "Название", 18, TITLE_HEIGHT + 48, 100, 22));
+        self.name_edit = track!(edit(parent, "", ID_PROFILE_NAME, 122, TITLE_HEIGHT + 44, 200, 28));
+        track!(label(parent, "Графика", 18, TITLE_HEIGHT + 84, 100, 22));
+        self.backend_combo = track!(combo(
+            parent,
             ID_BACKEND,
-            190,
-            100,
-            420,
-            &["Automatic", "Direct3D 11 / ANGLE", "Software (no WebGL)"],
+            122,
+            TITLE_HEIGHT + 80,
+            200,
+            &["Авто", "Direct3D 11 / ANGLE", "Программная (без WebGL)"],
             0,
-        );
-        label(self.hwnd, "Windows GPU preference", 24, 150, 160, 24);
-        self.gpu_combo = combo(
-            self.hwnd,
+        ));
+        track!(label(parent, "Видеокарта", 18, TITLE_HEIGHT + 120, 100, 22));
+        self.gpu_combo = track!(combo(
+            parent,
             ID_GPU,
-            190,
-            144,
-            420,
-            &["System default", "High performance", "Minimum power"],
+            122,
+            TITLE_HEIGHT + 116,
+            200,
+            &["Системная", "Высокая производительность", "Минимум энергии"],
             0,
-        );
-        label(self.hwnd, "Frame mode", 24, 194, 150, 24);
-        self.frame_combo = combo(
-            self.hwnd,
+        ));
+        track!(label(parent, "Кадры", 18, TITLE_HEIGHT + 156, 100, 22));
+        self.frame_combo = track!(combo(
+            parent,
             ID_FRAME,
-            190,
-            188,
-            420,
-            &["System / VSync", "Low latency", "Uncapped (experimental)"],
+            122,
+            TITLE_HEIGHT + 152,
+            200,
+            &["Системный / VSync", "Низкая латентность", "Без ограничения (эксперимент)"],
             0,
-        );
-        label(self.hwnd, "Process priority", 24, 238, 150, 24);
-        self.priority_combo = combo(
-            self.hwnd,
+        ));
+        track!(label(parent, "Приоритет", 18, TITLE_HEIGHT + 192, 100, 22));
+        self.priority_combo = track!(combo(
+            parent,
             ID_PRIORITY,
-            190,
-            232,
-            420,
-            &["Normal", "Above normal", "High", "Below normal", "Idle"],
+            122,
+            TITLE_HEIGHT + 188,
+            200,
+            &["Обычный", "Выше обычного", "Высокий", "Ниже обычного", "Фоновый"],
             0,
-        );
-        label(self.hwnd, "Cache size (MB)", 24, 282, 150, 24);
-        self.cache_size_edit = edit(self.hwnd, "512", ID_CACHE_SIZE, 190, 276, 120, 30);
+        ));
+        track!(label(parent, "Кэш, МБ", 18, TITLE_HEIGHT + 228, 100, 22));
+        self.cache_size_edit = track!(edit(parent, "256", ID_CACHE_SIZE, 122, TITLE_HEIGHT + 224, 200, 28));
         unsafe {
             SendMessageW(self.cache_size_edit, EM_SETLIMITTEXT, 4, 0);
         }
-        self.hardware_check = checkbox(self.hwnd, "Hardware acceleration / WebGL", ID_HARDWARE, 24, 326, true);
-        self.webgpu_check = checkbox(self.hwnd, "WebGPU (experimental)", ID_WEBGPU, 24, 358, false);
-        self.low_latency_check = checkbox(self.hwnd, "Low input latency", ID_LOW_LATENCY, 24, 390, false);
-        self.vsync_check = checkbox(self.hwnd, "VSync", ID_VSYNC, 24, 422, true);
-        self.cache_check = checkbox(self.hwnd, "Persistent browser cache", ID_CACHE, 24, 454, true);
-        self.shader_check = checkbox(self.hwnd, "GPU shader disk cache", ID_SHADER, 24, 486, true);
-        self.monitor_check = checkbox(self.hwnd, "Performance monitor (rAF + process RAM)", ID_MONITOR, 24, 518, true);
-        self.background_check = checkbox(
-            self.hwnd,
-            "Disable background timer/renderer throttling",
-            ID_BACKGROUND,
-            24,
-            550,
-            true,
-        );
-        self.unsupported_check = checkbox(
-            self.hwnd,
-            "Ignore GPU blocklist (unstable; advanced)",
-            ID_UNSUPPORTED,
-            24,
-            582,
-            false,
-        );
-        button(self.hwnd, "Auto preset", IDAuto, 24, 646, 150, 34);
-        button(self.hwnd, "Save profile", IDSave, 350, 646, 150, 34);
-        button(self.hwnd, "Cancel", IDCancel, 476, 646, 134, 34);
-        let note = label(
-            self.hwnd,
-            "Graphics flags require restart. GPU FRAME is rAF frame time, not adapter utilization.",
-            24,
-            700,
-            600,
-            22,
-        );
-        let hotkeys = label(
-            self.hwnd,
-            "Ctrl+O settings · Ctrl+V paste · Ctrl+B library · Ctrl+Enter open · F11 fullscreen · Esc close",
-            24,
-            728,
-            600,
-            22,
-        );
-        set_font(note, make_font(13, 400));
-        set_font(hotkeys, make_font(13, 400));
+
+        self.hardware_check = track!(checkbox(parent, "Аппаратное ускорение / WebGL", ID_HARDWARE, 18, TITLE_HEIGHT + 264, 304, true));
+        self.webgpu_check = track!(checkbox(parent, "WebGPU (экспериментально)", ID_WEBGPU, 18, TITLE_HEIGHT + 289, 304, false));
+        self.low_latency_check = track!(checkbox(parent, "Низкая латентность ввода", ID_LOW_LATENCY, 18, TITLE_HEIGHT + 314, 304, false));
+        self.vsync_check = track!(checkbox(parent, "VSync", ID_VSYNC, 18, TITLE_HEIGHT + 339, 304, true));
+        self.cache_check = track!(checkbox(parent, "Постоянный кэш браузера", ID_CACHE, 18, TITLE_HEIGHT + 364, 304, true));
+        self.shader_check = track!(checkbox(parent, "Кэш шейдеров на диске", ID_SHADER, 18, TITLE_HEIGHT + 389, 304, true));
+        self.monitor_check = track!(checkbox(parent, "Мониторинг FPS и памяти", ID_MONITOR, 18, TITLE_HEIGHT + 414, 304, true));
+        self.background_check = track!(checkbox(parent, "Не ограничивать фоновые задачи", ID_BACKGROUND, 18, TITLE_HEIGHT + 439, 304, false));
+        self.unsupported_check = track!(checkbox(parent, "Игнорировать блокировку GPU (риск)", ID_UNSUPPORTED, 18, TITLE_HEIGHT + 464, 304, false));
+        self.resource_saver_check = track!(checkbox(parent, "Экономичный режим", ID_RESOURCE_SAVER, 18, TITLE_HEIGHT + 489, 304, true));
+
+        track!(label(parent, "Тема", 18, TITLE_HEIGHT + 526, 100, 22));
+        self.theme_combo = track!(combo(
+            parent,
+            ID_THEME,
+            122,
+            TITLE_HEIGHT + 522,
+            200,
+            &["Тёплая / оранжевая", "Зелёный + синий"],
+            0,
+        ));
+        track!(button(parent, "Экономичный профиль", IDAuto, 18, TITLE_HEIGHT + 560, 150, 30));
+        track!(button(parent, "Сохранить", IDSave, 174, TITLE_HEIGHT + 560, 148, 30));
+        track!(button(parent, "Журнал CEF", ID_LOG, 18, TITLE_HEIGHT + 598, 150, 30));
+        track!(button(parent, "Отмена", IDCancel, 174, TITLE_HEIGHT + 598, 148, 30));
+        let note = track!(label(
+            parent,
+            "Флаги графики применяются после перезапуска. GPU / кадр — это rAF, не загрузка адаптера.",
+            18,
+            TITLE_HEIGHT + 636,
+            304,
+            34,
+        ));
+        set_font(note, make_font(12, 400));
+        self.all = all;
+        self.set_visible(false);
     }
 
-    fn populate(&mut self) {
-        set_window_text(self.name_edit, &self.profile.name);
-        let backend = match self.profile.graphics_backend {
+    fn set_visible(&self, visible: bool) {
+        for hwnd in &self.all {
+            set_visible(*hwnd, visible);
+        }
+    }
+
+    fn populate(&mut self, profile: &GameProfile, theme: UiTheme) {
+        self.profile = profile.clone();
+        self.theme = theme;
+        set_window_text(self.name_edit, &profile.name);
+        let backend = match profile.graphics_backend {
             GraphicsBackend::Auto => 0,
             GraphicsBackend::D3D11 => 1,
             GraphicsBackend::Software => 2,
         };
-        let gpu = match self.profile.gpu_preference {
+        let gpu = match profile.gpu_preference {
             GpuPreference::System => 0,
             GpuPreference::HighPerformance => 1,
             GpuPreference::MinimumPower => 2,
         };
-        let frame = match self.profile.frame_mode {
+        let frame = match profile.frame_mode {
             FrameMode::System => 0,
             FrameMode::LowLatency => 1,
             FrameMode::Uncapped => 2,
         };
-        let priority = match self.profile.process_priority {
+        let priority = match profile.process_priority {
             ProcessPriority::Normal => 0,
             ProcessPriority::AboveNormal => 1,
             ProcessPriority::High => 2,
@@ -1478,17 +1946,23 @@ impl SettingsDialog {
             SendMessageW(self.gpu_combo, CB_SETCURSEL, gpu, 0);
             SendMessageW(self.frame_combo, CB_SETCURSEL, frame, 0);
             SendMessageW(self.priority_combo, CB_SETCURSEL, priority, 0);
+            SendMessageW(self.theme_combo, CB_SETCURSEL, if theme == UiTheme::GreenBlue { 1 } else { 0 }, 0);
         }
-        set_check(self.vsync_check, self.profile.vsync);
-        set_check(self.low_latency_check, self.profile.low_latency);
-        set_check(self.hardware_check, self.profile.hardware_acceleration);
-        set_check(self.webgpu_check, self.profile.webgpu);
-        set_check(self.cache_check, self.profile.cache_enabled);
-        set_check(self.shader_check, self.profile.shader_cache_enabled);
-        set_check(self.monitor_check, self.profile.monitor);
-        set_check(self.background_check, self.profile.disable_background_throttling);
-        set_check(self.unsupported_check, self.profile.allow_unsupported_gpu);
-        set_window_text(self.cache_size_edit, &self.profile.cache_size_mb.to_string());
+        set_check(self.vsync_check, profile.vsync);
+        set_check(self.low_latency_check, profile.low_latency);
+        set_check(self.hardware_check, profile.hardware_acceleration);
+        set_check(self.webgpu_check, profile.webgpu);
+        set_check(self.cache_check, profile.cache_enabled);
+        set_check(self.shader_check, profile.shader_cache_enabled);
+        set_check(self.monitor_check, profile.monitor);
+        set_check(self.background_check, profile.disable_background_throttling);
+        set_check(self.unsupported_check, profile.allow_unsupported_gpu);
+        set_check(self.resource_saver_check, profile.resource_saver);
+        set_window_text(self.cache_size_edit, &profile.cache_size_mb.to_string());
+    }
+
+    fn selected_theme(&self) -> UiTheme {
+        if combo_index(self.theme_combo) == 1 { UiTheme::GreenBlue } else { UiTheme::Warm }
     }
 
     fn read_profile(&self) -> Result<GameProfile, String> {
@@ -1525,108 +1999,18 @@ impl SettingsDialog {
         profile.monitor = get_check(self.monitor_check);
         profile.disable_background_throttling = get_check(self.background_check);
         profile.allow_unsupported_gpu = get_check(self.unsupported_check);
+        profile.resource_saver = get_check(self.resource_saver_check);
         profile.cache_size_mb = window_text(self.cache_size_edit)
             .trim()
             .parse::<u32>()
-            .map_err(|_| "Cache size must be a whole number of megabytes".to_string())?;
-        profile.validate()?;
+            .map_err(|_| "Размер кэша должен быть целым числом мегабайт".to_string())?;
+        profile.validate().map_err(|error| localize_error(&error))?;
         Ok(profile)
     }
 
-    fn save(&mut self) {
-        let updated = match self.read_profile() {
-            Ok(profile) => profile,
-            Err(error) => {
-                message_box(self.hwnd, &error, "Vortex settings", MB_ICONWARNING);
-                return;
-            }
-        };
-        let mut store = match ProfileStore::load(&self.path) {
-            Ok(store) => store,
-            Err(error) => {
-                message_box(self.hwnd, &error.to_string(), "Vortex profiles", MB_ICONERROR);
-                return;
-            }
-        };
-        if let Err(error) = store.upsert(updated.clone()) {
-            message_box(self.hwnd, &error, "Vortex profiles", MB_ICONERROR);
-            return;
-        }
-        let pointer = Box::into_raw(Box::new(updated));
-        if unsafe { PostMessageW(self.parent, WM_APP_PROFILE_SAVED, 0, pointer as LPARAM) } == FALSE {
-            unsafe {
-                drop(Box::from_raw(pointer));
-            }
-            message_box(self.hwnd, "Cannot notify the main window", "Vortex", MB_ICONERROR);
-            return;
-        }
-        self.close();
-    }
-
     fn auto_preset(&mut self) {
-        let ram = process::total_ram_mb();
-        let cpus = process::available_parallelism();
-        let preset = if ram >= 16 * 1024 && cpus >= 4 {
-            Preset::Performance
-        } else if ram >= 8 * 1024 {
-            Preset::Balanced
-        } else {
-            Preset::Compatibility
-        };
-        self.profile.apply_preset(preset);
-        self.populate();
-    }
-
-    fn close(&mut self) {
-        if self.hwnd.is_null() {
-            return;
-        }
-        let hwnd = self.hwnd;
-        self.hwnd = null_mut();
-        unsafe {
-            EnableWindow(self.parent, TRUE);
-            SetForegroundWindow(self.parent);
-            // WM_DESTROY releases SETTINGS_STATE and its Box allocation.
-            DestroyWindow(hwnd);
-        }
-    }
-}
-
-unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if SETTINGS_STATE.is_null() {
-        return DefWindowProcW(hwnd, message, wparam, lparam);
-    }
-    let dialog = SETTINGS_STATE;
-    match message {
-        WM_CLOSE => {
-            (*dialog).close();
-            0
-        }
-        WM_DESTROY => {
-            let pointer = SETTINGS_STATE;
-            if !pointer.is_null() {
-                let parent = (*pointer).parent;
-                SETTINGS_STATE = null_mut();
-                EnableWindow(parent, TRUE);
-                drop(Box::from_raw(pointer));
-            }
-            0
-        }
-        WM_COMMAND => {
-            let id = (wparam & 0xffff) as i32;
-            let notification = (wparam >> 16) as u32;
-            if notification == BN_CLICKED {
-                match id {
-                    IDSave => (*dialog).save(),
-                    IDCancel => (*dialog).close(),
-                    IDAuto => (*dialog).auto_preset(),
-                    _ => return DefWindowProcW(hwnd, message, wparam, lparam),
-                }
-            } else {
-                return DefWindowProcW(hwnd, message, wparam, lparam);
-            }
-            0
-        }
-        _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        let mut profile = self.profile.clone();
+        profile.apply_preset(Preset::Efficient);
+        self.populate(&profile, self.theme);
     }
 }

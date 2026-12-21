@@ -22,12 +22,16 @@ namespace {
 
 std::mutex g_error_mutex;
 std::string g_error;
+std::mutex g_log_mutex;
+std::string g_log;
 std::mutex g_title_mutex;
 std::string g_title;
 std::vector<std::string> g_switches;
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_monitor{false};
 std::atomic<int32_t> g_browser_ready{0};
+std::atomic<int32_t> g_browser_pending{0};
+std::atomic<bool> g_close_requested{false};
 std::atomic<int32_t> g_load_state{0};
 std::atomic<int32_t> g_fps{0};
 std::atomic<int32_t> g_frame_time_us{0};
@@ -36,9 +40,28 @@ std::atomic<int32_t> g_last_error{0};
 std::atomic<int32_t> g_fullscreen{0};
 std::mutex g_browser_mutex;
 
+void AppendLog(const std::string& text) {
+  // Keep a bounded in-memory ring for the native journal window. CEF's own
+  // log_file receives the full Chromium log; stderr remains useful for the
+  // console bootstrap and for diagnosing a GUI process with no console.
+  std::lock_guard<std::mutex> lock(g_log_mutex);
+  if (g_log.size() > 65536) {
+    g_log.erase(0, g_log.size() - 49152);
+  }
+  g_log += text;
+  g_log.push_back('\n');
+  if (g_log.size() > 65536) {
+    g_log.erase(0, g_log.size() - 65536);
+  }
+  std::fprintf(stderr, "[Vortex CEF] %s\n", text.c_str());
+}
+
 void SetError(const std::string& error) {
-  std::lock_guard<std::mutex> lock(g_error_mutex);
-  g_error = error;
+  {
+    std::lock_guard<std::mutex> lock(g_error_mutex);
+    g_error = error;
+  }
+  if (!error.empty()) AppendLog("ERROR: " + error);
 }
 
 std::vector<std::string> SplitSwitches(const char* input) {
@@ -149,6 +172,8 @@ class VortexClient : public CefClient,
                         const CefString& source,
                         int line) override {
     const std::string text = message.ToString();
+    AppendLog("console [" + source.ToString() + ":" + std::to_string(line) +
+              "] " + text);
     int fps = 0;
     int frame_us = 0;
     int input_us = 0;
@@ -174,9 +199,14 @@ class VortexClient : public CefClient,
       std::lock_guard<std::mutex> lock(g_browser_mutex);
       g_browser = browser;
     }
+    g_browser_pending.store(0);
     g_browser_ready.store(1);
     g_load_state.store(0);
     g_last_error.store(0);
+    AppendLog("Окно игры создано");
+    if (g_close_requested.load()) {
+      browser->GetHost()->CloseBrowser(true);
+    }
   }
 
   bool OnBeforePopup(CefRefPtr<CefBrowser> browser,
@@ -208,6 +238,8 @@ class VortexClient : public CefClient,
       g_browser = nullptr;
     }
     g_browser_ready.store(0);
+    g_browser_pending.store(0);
+    g_close_requested.store(false);
     g_load_state.store(0);
     g_fps.store(0);
     g_frame_time_us.store(0);
@@ -215,13 +247,31 @@ class VortexClient : public CefClient,
     g_fullscreen.store(0);
   }
 
+  void OnLoadStart(CefRefPtr<CefBrowser> browser,
+                   CefRefPtr<CefFrame> frame,
+                   TransitionType transition_type) override {
+    if (!frame->IsMain()) return;
+    g_load_state.store(0);
+    AppendLog("Загрузка: " + frame->GetURL().ToString());
+  }
+
   void OnLoadEnd(CefRefPtr<CefBrowser> browser,
                  CefRefPtr<CefFrame> frame,
                  int http_status_code) override {
     if (!frame->IsMain()) return;
-    g_load_state.store(1);
-    g_last_error.store(0);
-    if (g_monitor.load()) {
+    const std::string url = frame->GetURL().ToString();
+    if (http_status_code >= 400) {
+      g_load_state.store(2);
+      g_last_error.store(http_status_code);
+      SetError("HTTP " + std::to_string(http_status_code) + " (" + url + ")");
+    } else {
+      g_load_state.store(1);
+      g_last_error.store(0);
+      SetError("");
+    }
+    AppendLog("Загрузка завершена: " + url + " (HTTP " +
+              std::to_string(http_status_code) + ")");
+    if (g_monitor.load() && g_load_state.load() == 1) {
       frame->ExecuteJavaScript(kMeterScript, "", 0);
     }
   }
@@ -235,6 +285,8 @@ class VortexClient : public CefClient,
     g_load_state.store(2);
     g_last_error.store(static_cast<int32_t>(error_code));
     SetError(error_text.ToString() + " (" + failed_url.ToString() + ")");
+    AppendLog("Ошибка загрузки: " + error_text.ToString() + " (" +
+              failed_url.ToString() + ")");
   }
 
  private:
@@ -257,7 +309,11 @@ int32_t VORTEX_CEF_CALL vortex_cef_execute_process(void* instance,
   // DLL. Do not create a second sandbox object in this adapter DLL. The
   // explicit diagnostic override must also discard the bootstrap object.
   void* effective_sandbox_info = allow_no_sandbox ? nullptr : sandbox_info;
-  return CefExecuteProcess(args, nullptr, effective_sandbox_info);
+  // Subprocesses need the same app object as the browser process so CEF can
+  // deliver command-line and logging callbacks. Passing nullptr here silently
+  // disables VortexApp::OnBeforeCommandLineProcessing in child processes.
+  if (!g_app) g_app = new VortexApp;
+  return CefExecuteProcess(args, g_app.get(), effective_sandbox_info);
 }
 
 int32_t VORTEX_CEF_CALL vortex_cef_sandbox_available(void) {
@@ -290,10 +346,10 @@ int32_t VORTEX_CEF_CALL vortex_cef_initialize(
   settings.windowless_rendering_enabled = 0;
   settings.external_message_pump = 0;
   settings.persist_session_cookies = 0;
-  settings.log_severity = LOGSEVERITY_DISABLE;
+  settings.log_severity = LOGSEVERITY_INFO;
   CefString(&settings.user_agent_product) = "Vortex";
-  CefString(&settings.locale) = "en-US";
-  CefString(&settings.accept_language_list) = "en-US,en;q=0.9";
+  CefString(&settings.locale) = "ru-RU";
+  CefString(&settings.accept_language_list) = "ru-RU,ru;q=0.9,en;q=0.8";
   if (cache_path) CefString(&settings.cache_path) = cache_path;
   if (root_cache_path) CefString(&settings.root_cache_path) = root_cache_path;
   if (log_file) CefString(&settings.log_file) = log_file;
@@ -336,6 +392,8 @@ int32_t VORTEX_CEF_CALL vortex_cef_create_browser(void* hwnd,
     g_title.clear();
   }
   g_browser_ready.store(0);
+  g_browser_pending.store(1);
+  g_close_requested.store(false);
   g_load_state.store(0);
   g_last_error.store(0);
   g_fps.store(0);
@@ -352,14 +410,22 @@ int32_t VORTEX_CEF_CALL vortex_cef_create_browser(void* hwnd,
   browser_settings.background_color = 0xFF141414;
   const bool created = CefBrowserHost::CreateBrowser(
       window_info, g_client, CefString(url), browser_settings, nullptr, nullptr);
-  if (!created) SetError("CefBrowserHost::CreateBrowser failed");
+  if (!created) {
+    g_browser_pending.store(0);
+    SetError("CefBrowserHost::CreateBrowser failed");
+  } else {
+    AppendLog("Создание окна игры: " + CefString(url).ToString());
+  }
   return created ? 1 : 0;
 }
 
 int32_t VORTEX_CEF_CALL vortex_cef_try_close_browser(void) {
   if (!g_client) return 1;
   CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
-  if (!browser) return 1;
+  if (!browser) {
+    if (g_browser_pending.load()) g_close_requested.store(true);
+    return 1;
+  }
   return browser->GetHost()->TryCloseBrowser() ? 1 : 0;
 }
 
@@ -372,8 +438,13 @@ void* VORTEX_CEF_CALL vortex_cef_get_browser_hwnd(void) {
 
 void VORTEX_CEF_CALL vortex_cef_close_browser(int32_t force_close) {
   if (!g_client) return;
+  g_close_requested.store(true);
   CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
-  if (browser) browser->GetHost()->CloseBrowser(force_close != 0);
+  if (browser) {
+    browser->GetHost()->CloseBrowser(force_close != 0);
+  } else if (!g_browser_pending.load()) {
+    g_close_requested.store(false);
+  }
 }
 
 void VORTEX_CEF_CALL vortex_cef_shutdown(void) {
@@ -386,6 +457,7 @@ void VORTEX_CEF_CALL vortex_cef_shutdown(void) {
 void VORTEX_CEF_CALL vortex_cef_get_stats(VortexStats* stats) {
   if (!stats) return;
   stats->browser_ready = g_browser_ready.load();
+  stats->browser_pending = g_browser_pending.load();
   stats->load_state = g_load_state.load();
   stats->fps = g_fps.load();
   stats->frame_time_us = g_frame_time_us.load();
@@ -408,6 +480,18 @@ int32_t VORTEX_CEF_CALL vortex_cef_get_title(char* buffer, int32_t capacity) {
     buffer[count] = '\0';
   }
   return static_cast<int32_t>(title.size());
+}
+
+int32_t VORTEX_CEF_CALL vortex_cef_get_log(char* buffer, int32_t capacity) {
+  std::lock_guard<std::mutex> lock(g_log_mutex);
+  if (buffer && capacity > 0) {
+    const size_t available = static_cast<size_t>(capacity - 1);
+    const size_t count = g_log.size() < available ? g_log.size() : available;
+    const size_t offset = g_log.size() - count;
+    if (count > 0) std::memcpy(buffer, g_log.data() + offset, count);
+    buffer[count] = '\0';
+  }
+  return static_cast<int32_t>(g_log.size());
 }
 
 const char* VORTEX_CEF_CALL vortex_cef_last_error(void) {

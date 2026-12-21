@@ -144,6 +144,91 @@ pub enum Preset {
     Balanced,
     Performance,
     Compatibility,
+    Efficient,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UiTheme {
+    Warm,
+    GreenBlue,
+}
+
+impl UiTheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Warm => "warm",
+            Self::GreenBlue => "green_blue",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "warm" => Ok(Self::Warm),
+            "green_blue" => Ok(Self::GreenBlue),
+            _ => Err(format!("unknown UI theme: {value}")),
+        }
+    }
+}
+
+/// Application-wide preferences are kept separately from per-game profiles so
+/// changing a theme does not rewrite every saved game.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UiPreferences {
+    pub theme: UiTheme,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self { theme: UiTheme::Warm }
+    }
+}
+
+impl UiPreferences {
+    pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref();
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self::default())
+            }
+            Err(error) => return Err(error),
+        };
+        let mut preferences = Self::default();
+        for (line_number, raw) in text.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            let (key, value) = line.split_once('=').ok_or_else(|| {
+                invalid_data(format!("invalid UI setting at line {}", line_number + 1))
+            })?;
+            if key.trim() == "theme" {
+                preferences.theme = UiTheme::parse(value.trim()).map_err(invalid_data)?;
+            }
+        }
+        Ok(preferences)
+    }
+
+    pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let temporary = path.with_extension("tmp");
+        fs::write(&temporary, format!("# Vortex UI preferences v1\ntheme={}\n", self.theme.as_str()))?;
+        if path.exists() {
+            let backup = path.with_extension("bak");
+            let _ = fs::rename(path, backup);
+        }
+        match fs::rename(&temporary, path) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let backup = path.with_extension("bak");
+                let _ = fs::rename(backup, path);
+                Err(error)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -164,6 +249,7 @@ pub struct GameProfile {
     pub shader_cache_enabled: bool,
     pub cache_size_mb: u32,
     pub monitor: bool,
+    pub resource_saver: bool,
     pub disable_background_throttling: bool,
 }
 
@@ -184,9 +270,10 @@ impl Default for GameProfile {
             process_priority: ProcessPriority::Normal,
             cache_enabled: true,
             shader_cache_enabled: true,
-            cache_size_mb: 512,
+            cache_size_mb: 256,
             monitor: true,
-            disable_background_throttling: true,
+            resource_saver: true,
+            disable_background_throttling: false,
         }
     }
 }
@@ -196,33 +283,65 @@ impl GameProfile {
         match preset {
             Preset::Balanced => {
                 self.graphics_backend = GraphicsBackend::Auto;
+                self.gpu_preference = GpuPreference::System;
                 self.frame_mode = FrameMode::System;
                 self.vsync = true;
                 self.low_latency = false;
                 self.hardware_acceleration = true;
                 self.webgpu = false;
                 self.allow_unsupported_gpu = false;
-                self.cache_size_mb = 512;
+                self.cache_enabled = true;
+                self.shader_cache_enabled = true;
+                self.cache_size_mb = 256;
+                self.resource_saver = true;
+                self.disable_background_throttling = false;
             }
             Preset::Performance => {
                 self.graphics_backend = GraphicsBackend::Auto;
+                self.gpu_preference = GpuPreference::HighPerformance;
                 self.frame_mode = FrameMode::LowLatency;
                 self.vsync = false;
                 self.low_latency = true;
                 self.hardware_acceleration = true;
                 self.webgpu = false;
                 self.allow_unsupported_gpu = false;
+                self.cache_enabled = true;
+                self.shader_cache_enabled = true;
                 self.cache_size_mb = 1024;
+                self.resource_saver = false;
+                self.disable_background_throttling = true;
             }
             Preset::Compatibility => {
                 self.graphics_backend = GraphicsBackend::Software;
+                self.gpu_preference = GpuPreference::MinimumPower;
                 self.frame_mode = FrameMode::System;
                 self.vsync = true;
                 self.low_latency = false;
                 self.hardware_acceleration = false;
                 self.webgpu = false;
                 self.allow_unsupported_gpu = false;
+                self.cache_enabled = true;
+                self.shader_cache_enabled = false;
                 self.cache_size_mb = 256;
+                self.resource_saver = true;
+                self.disable_background_throttling = false;
+            }
+            Preset::Efficient => {
+                // Keep hardware acceleration for games, but reduce background
+                // work, cache growth and the Windows GPU power preference.
+                self.graphics_backend = GraphicsBackend::Auto;
+                self.gpu_preference = GpuPreference::MinimumPower;
+                self.frame_mode = FrameMode::System;
+                self.vsync = true;
+                self.low_latency = false;
+                self.hardware_acceleration = true;
+                self.webgpu = false;
+                self.allow_unsupported_gpu = false;
+                self.cache_enabled = true;
+                self.shader_cache_enabled = true;
+                self.cache_size_mb = 256;
+                self.resource_saver = true;
+                self.disable_background_throttling = false;
             }
         }
     }
@@ -257,6 +376,17 @@ impl GameProfile {
             "disable-session-crashed-bubble".into(),
             "disable-component-update".into(),
         ];
+        if self.resource_saver {
+            // These switches reduce background network activity and the number
+            // of renderer processes. They do not claim to cap GPU memory: a
+            // game's own renderer and driver allocation remain authoritative.
+            switches.extend([
+                "disable-background-networking".into(),
+                "disable-sync".into(),
+                "disable-default-apps".into(),
+                "renderer-process-limit=2".into(),
+            ]);
+        }
 
         if self.hardware_acceleration {
             switches.push("enable-gpu".into());
@@ -521,6 +651,7 @@ impl ProfileStore {
             text.push_str(&format!("shader_cache_enabled={}\n", profile.shader_cache_enabled));
             text.push_str(&format!("cache_size_mb={}\n", profile.cache_size_mb));
             text.push_str(&format!("monitor={}\n", profile.monitor));
+            text.push_str(&format!("resource_saver={}\n", profile.resource_saver));
             text.push_str(&format!("disable_background_throttling={}\n", profile.disable_background_throttling));
         }
         let temporary = self.path.with_extension("tmp");
@@ -606,6 +737,7 @@ fn parse_profiles(text: &str) -> Result<Vec<GameProfile>, String> {
                     .map_err(|_| format!("invalid cache size at line {}", line_number + 1))?
             }
             "monitor" => profile.monitor = parse_bool(&value)?,
+            "resource_saver" => profile.resource_saver = parse_bool(&value)?,
             "disable_background_throttling" => {
                 profile.disable_background_throttling = parse_bool(&value)?
             }
@@ -688,5 +820,30 @@ mod tests {
         assert!(profile.validate().is_err());
         profile.cache_size_mb = 4096;
         assert!(profile.validate().is_ok());
+    }
+
+    #[test]
+    fn ui_preferences_round_trip() {
+        let directory = std::env::temp_dir().join(format!("vortex-ui-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("ui.conf");
+        let preferences = UiPreferences { theme: UiTheme::GreenBlue };
+        preferences.save(&path).unwrap();
+        assert_eq!(UiPreferences::load(&path).unwrap(), preferences);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn efficient_preset_keeps_hardware_but_limits_background_work() {
+        let mut profile = GameProfile::default();
+        profile.apply_preset(Preset::Efficient);
+        assert!(profile.hardware_acceleration);
+        assert!(profile.resource_saver);
+        assert!(!profile.disable_background_throttling);
+        assert_eq!(profile.cache_size_mb, 256);
+        let switches = profile.to_switches();
+        assert!(switches.contains(&"renderer-process-limit=2".into()));
+        assert!(switches.contains(&"disable-background-networking".into()));
     }
 }

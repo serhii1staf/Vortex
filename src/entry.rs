@@ -44,7 +44,7 @@ fn run_client(sandbox_info: *mut c_void) -> i32 {
     let mut api = match CefApi::load() {
         Ok(api) => api,
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!("Не удалось загрузить CEF: {error}");
             return 1;
         }
     };
@@ -61,7 +61,7 @@ fn run_client(sandbox_info: *mut c_void) -> i32 {
     // Only the browser process needs the UI and a non-null sandbox object.
     // CEF subprocesses are handed to CefExecuteProcess before this check.
     if sandbox_info.is_null() && !allow_no_sandbox {
-        eprintln!("CEF bootstrap did not provide sandbox information; refusing to start unsandboxed.");
+        eprintln!("CEF bootstrap не передал данные песочницы; незашифрованный запуск запрещён.");
         return 1;
     }
 
@@ -70,16 +70,16 @@ fn run_client(sandbox_info: *mut c_void) -> i32 {
         match arg.as_str() {
             "--allow-no-sandbox" => {}
             "--help" | "-h" => {
-                println!("Vortex — native Windows CEF game runtime\n\nUsage: vortex.exe [https://game.example] [--allow-no-sandbox]\n\nThe override is intended only for diagnostics. The normal runtime refuses to start without the Windows CEF sandbox.");
+                println!("Vortex — нативный Windows CEF runtime\n\nИспользование: vortex.exe [https://game.example] [--allow-no-sandbox]\n\nF11 — полноэкранный режим, Ctrl+O — настройки, Ctrl+H — скрыть интерфейс.\nПараметр --allow-no-sandbox предназначен только для диагностики; обычный запуск требует песочницу Windows CEF.");
                 return 0;
             }
             value if value.starts_with("--") => {
-                eprintln!("Unknown option: {value}");
+                eprintln!("Неизвестный параметр: {value}");
                 return 2;
             }
             _ => {
                 if url.is_some() {
-                    eprintln!("Pass exactly one game URL.");
+                    eprintln!("Передайте ровно одну ссылку на игру.");
                     return 2;
                 }
                 url = Some(arg);
@@ -88,7 +88,7 @@ fn run_client(sandbox_info: *mut c_void) -> i32 {
     }
 
     if !api.sandbox_available() && !allow_no_sandbox {
-        eprintln!("CEF sandbox support is unavailable; refusing to start unsandboxed.");
+        eprintln!("Поддержка песочницы CEF недоступна; незашифрованный запуск запрещён.");
         return 1;
     }
 
@@ -103,7 +103,7 @@ fn run_client(sandbox_info: *mut c_void) -> i32 {
     let store = match ProfileStore::load(data_dir.join("profiles.conf")) {
         Ok(store) => store,
         Err(error) => {
-            eprintln!("Cannot load profiles: {error}");
+            eprintln!("Не удалось загрузить профили: {error}");
             return 1;
         }
     };
@@ -112,7 +112,7 @@ fn run_client(sandbox_info: *mut c_void) -> i32 {
         Some(url) => match store.profile_for_url(&url) {
             Ok(profile) => profile,
             Err(error) => {
-                eprintln!("Invalid game URL: {error}");
+                eprintln!("Некорректная ссылка на игру: {error}");
                 return 2;
             }
         },
@@ -122,7 +122,7 @@ fn run_client(sandbox_info: *mut c_void) -> i32 {
     // Apply the selected priority before creating CEF processes. GPU preference is
     // a Windows per-user preference and is applied by the UI for the next launch.
     if let Err(error) = process::set_priority(profile.process_priority) {
-        eprintln!("Cannot set process priority: {error}");
+        eprintln!("Не удалось задать приоритет процесса: {error}");
     }
     ui::run(api, store, profile, allow_no_sandbox)
 }

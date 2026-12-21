@@ -14,6 +14,7 @@ extern "C" {
 
 typedef struct VortexStats {
   int32_t browser_ready;
+  int32_t browser_pending;
   int32_t load_state;  // 0 = loading, 1 = loaded, 2 = error
   int32_t fps;
   int32_t frame_time_us;
@@ -46,6 +47,7 @@ void VORTEX_CEF_CALL vortex_cef_close_browser(int32_t force_close);
 void VORTEX_CEF_CALL vortex_cef_shutdown(void);
 void VORTEX_CEF_CALL vortex_cef_get_stats(VortexStats* stats);
 int32_t VORTEX_CEF_CALL vortex_cef_get_title(char* buffer, int32_t capacity);
+int32_t VORTEX_CEF_CALL vortex_cef_get_log(char* buffer, int32_t capacity);
 const char* VORTEX_CEF_CALL vortex_cef_last_error(void);
 
 #ifdef __cplusplus

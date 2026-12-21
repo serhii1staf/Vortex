@@ -11,6 +11,7 @@ use crate::win32::{FreeLibrary, GetProcAddress, LoadLibraryW, HMODULE};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stats {
     pub browser_ready: i32,
+    pub browser_pending: i32,
     pub load_state: i32,
     pub fps: i32,
     pub frame_time_us: i32,
@@ -37,6 +38,7 @@ type CloseBrowser = unsafe extern "C" fn(i32);
 type Shutdown = unsafe extern "C" fn();
 type GetStats = unsafe extern "C" fn(*mut Stats);
 type GetTitle = unsafe extern "C" fn(*mut c_char, i32) -> i32;
+type GetLog = unsafe extern "C" fn(*mut c_char, i32) -> i32;
 type LastError = unsafe extern "C" fn() -> *const c_char;
 
 pub struct CefApi {
@@ -52,6 +54,7 @@ pub struct CefApi {
     shutdown: Shutdown,
     get_stats: GetStats,
     get_title: GetTitle,
+    get_log: GetLog,
     last_error: LastError,
 }
 
@@ -103,6 +106,7 @@ impl CefApi {
             shutdown: symbol!("vortex_cef_shutdown", Shutdown),
             get_stats: symbol!("vortex_cef_get_stats", GetStats),
             get_title: symbol!("vortex_cef_get_title", GetTitle),
+            get_log: symbol!("vortex_cef_get_log", GetLog),
             last_error: symbol!("vortex_cef_last_error", LastError),
         })
     }
@@ -205,6 +209,17 @@ impl CefApi {
     pub fn title(&self) -> String {
         let mut buffer = [0 as c_char; 512];
         let length = unsafe { (self.get_title)(buffer.as_mut_ptr(), buffer.len() as i32) };
+        if length <= 0 {
+            return String::new();
+        }
+        let length = (length as usize).min(buffer.len() - 1);
+        let bytes: Vec<u8> = buffer[..length].iter().map(|c| *c as u8).collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    pub fn log(&self) -> String {
+        let mut buffer = vec![0 as c_char; 65536];
+        let length = unsafe { (self.get_log)(buffer.as_mut_ptr(), buffer.len() as i32) };
         if length <= 0 {
             return String::new();
         }

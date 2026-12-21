@@ -10,4 +10,5 @@ EXPORTS
     vortex_cef_shutdown
     vortex_cef_get_stats
     vortex_cef_get_title
+    vortex_cef_get_log
     vortex_cef_last_error

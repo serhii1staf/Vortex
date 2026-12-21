@@ -25,6 +25,7 @@ pub type HCURSOR = *mut c_void;
 pub type HICON = *mut c_void;
 pub type HMENU = *mut c_void;
 pub type HGDIOBJ = *mut c_void;
+pub type HMONITOR = *mut c_void;
 pub type HKEY = *mut c_void;
 pub type WNDPROC = Option<unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM) -> LRESULT>;
 pub type TIMERPROC = Option<unsafe extern "system" fn(HWND, UINT, SIZE_T, DWORD)>;
@@ -164,6 +165,18 @@ pub const SW_SHOWMINIMIZED: i32 = 2;
 pub const SW_SHOWMAXIMIZED: i32 = 3;
 pub const SW_RESTORE: i32 = 9;
 
+pub const GWL_STYLE: i32 = -16;
+pub const MONITOR_DEFAULTTONEAREST: DWORD = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MONITORINFO {
+    pub cbSize: DWORD,
+    pub rcMonitor: RECT,
+    pub rcWork: RECT,
+    pub dwFlags: DWORD,
+}
+
 pub const WM_NULL: UINT = 0x0000;
 pub const WM_CREATE: UINT = 0x0001;
 pub const WM_DESTROY: UINT = 0x0002;
@@ -192,6 +205,7 @@ pub const WM_MOUSEMOVE: UINT = 0x0200;
 pub const WM_KEYDOWN: UINT = 0x0100;
 pub const WM_SYSKEYDOWN: UINT = 0x0104;
 pub const WM_INPUTLANGCHANGEREQUEST: UINT = 0x0050;
+pub const WM_HOTKEY: UINT = 0x0312;
 pub const WM_PASTE: UINT = 0x0302;
 pub const WM_CTLCOLORBTN: UINT = 0x0135;
 pub const WM_CTLCOLOREDIT: UINT = 0x0133;
@@ -203,6 +217,9 @@ pub const VK_RETURN: usize = 0x0D;
 pub const VK_ESCAPE: usize = 0x1B;
 pub const VK_CONTROL: usize = 0x11;
 pub const VK_F11: usize = 0x7A;
+
+pub const MOD_CONTROL: u32 = 0x0002;
+pub const MOD_NOREPEAT: u32 = 0x4000;
 
 pub const WM_APP: UINT = 0x8000;
 pub const WM_APP_SETTINGS: UINT = WM_APP + 1;
@@ -231,8 +248,10 @@ pub const IDCancel: i32 = 8;
 pub const IDAuto: i32 = 9;
 pub const IDPaste: i32 = 10;
 pub const IDLibrary: i32 = 11;
+pub const IDHideUi: i32 = 12;
 
 pub const BS_PUSHBUTTON: DWORD = 0x00000000;
+pub const BS_FLAT: DWORD = 0x00008000;
 pub const BS_AUTOCHECKBOX: DWORD = 0x00000003;
 pub const BS_OWNERDRAW: DWORD = 0x0000000B;
 pub const BS_DEFPUSHBUTTON: DWORD = 0x00000001;
@@ -302,6 +321,15 @@ pub const RGB_WARM_TEXT: u32 = rgb(0x32, 0x2A, 0x26);
 pub const RGB_WARM_MUTED: u32 = rgb(0x7A, 0x6A, 0x60);
 pub const RGB_WARM_BORDER: u32 = rgb(0xE7, 0xD8, 0xC8);
 pub const RGB_WARM_ON_ACCENT: u32 = rgb(0xFF, 0xFF, 0xFF);
+pub const RGB_GREEN_BLUE_BACKGROUND: u32 = rgb(0xF0, 0xF7, 0xF5);
+pub const RGB_GREEN_BLUE_SIDEBAR: u32 = rgb(0xE2, 0xEF, 0xEB);
+pub const RGB_GREEN_BLUE_PANEL: u32 = rgb(0xFB, 0xFE, 0xFD);
+pub const RGB_GREEN_BLUE_CARD: u32 = rgb(0xF4, 0xFB, 0xF8);
+pub const RGB_GREEN_BLUE_ACCENT: u32 = rgb(0x24, 0x6F, 0xB5);
+pub const RGB_GREEN_BLUE_SECONDARY: u32 = rgb(0x2E, 0x9B, 0x78);
+pub const RGB_GREEN_BLUE_TEXT: u32 = rgb(0x20, 0x35, 0x3A);
+pub const RGB_GREEN_BLUE_MUTED: u32 = rgb(0x5E, 0x76, 0x78);
+pub const RGB_GREEN_BLUE_BORDER: u32 = rgb(0xC9, 0xDF, 0xDA);
 
 pub const HTCLIENT: i32 = 1;
 pub const HTCAPTION: i32 = 2;
@@ -328,6 +356,8 @@ pub const SWP_NOZORDER: UINT = 0x0004;
 pub const SWP_NOACTIVATE: UINT = 0x0010;
 pub const SWP_SHOWWINDOW: UINT = 0x0040;
 pub const SWP_HIDEWINDOW: UINT = 0x0080;
+pub const SWP_FRAMECHANGED: UINT = 0x0020;
+pub const SWP_NOOWNERZORDER: UINT = 0x0200;
 pub const HWND_TOPMOST_VALUE: usize = 0xffff0000;
 pub const HWND_NOTOPMOST_VALUE: usize = 0xfffb0000;
 
@@ -421,6 +451,13 @@ extern "system" {
         cy: i32,
         flags: UINT,
     ) -> BOOL;
+    pub fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
+    pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
+    pub fn MonitorFromWindow(hwnd: HWND, flags: DWORD) -> HMONITOR;
+    pub fn GetMonitorInfoW(monitor: HMONITOR, info: *mut MONITORINFO) -> BOOL;
+    pub fn RegisterHotKeyW(hwnd: HWND, id: i32, modifiers: u32, key: u32) -> BOOL;
+    pub fn UnregisterHotKeyW(hwnd: HWND, id: i32) -> BOOL;
+    pub fn IsDialogMessageW(hwnd: HWND, msg: *const MSG) -> BOOL;
     pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, cx: i32, cy: i32, repaint: BOOL) -> BOOL;
     pub fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
     pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
