@@ -498,7 +498,6 @@ struct UiMetrics {
     gpu_percent: Option<f32>,
     ram_percent: Option<f32>,
     memory_mb: u64,
-    process_count: usize,
 }
 
 struct Palette {
@@ -1131,7 +1130,6 @@ impl App {
                 gpu_percent: process::gpu_utilization_percent(),
                 ram_percent: process::memory_load_percent(),
                 memory_mb: process::process_memory_mb(),
-                process_count: process::process_count(),
             };
             unsafe {
                 InvalidateRect(self.hwnd, null(), FALSE);
@@ -1319,10 +1317,15 @@ impl App {
             Some(percent) => format!("{} МБ · {}%", self.metrics.memory_mb, percent as i32),
             None => format!("{} МБ", self.metrics.memory_mb),
         };
-        let values = [fps, cpu, gpu, ram];
-        let labels = ["FPS", "ЦП", "GPU / кадр", "ОП / процесс"];
-        let first_x = 90;
-        let column_width = ((w - first_x - 18) / 4).max(1);
+        let input = if self.metrics.input_latency_ms > 0.0 {
+            format!("{:.1} мс", self.metrics.input_latency_ms)
+        } else {
+            "—".to_string()
+        };
+        let values = [fps, cpu, gpu, ram, input];
+        let labels = ["FPS", "ЦП", "GPU / кадр", "ОП / процесс", "Ввод"];
+        let first_x = 70;
+        let column_width = ((w - first_x - 18) / 5).max(1);
         for (index, (label, value)) in labels.iter().zip(values.iter()).enumerate() {
             let x = first_x + index as i32 * column_width;
             if index > 0 {

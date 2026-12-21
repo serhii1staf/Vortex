@@ -353,13 +353,13 @@ impl GameProfile {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         {
-            return Err("profile id must contain only letters, digits, '-' or '_'".into());
+            return Err("ID профиля может содержать только буквы, цифры, '-' или '_'".into());
         }
         if self.name.trim().is_empty() || self.name.len() > 160 {
-            return Err("profile name must contain 1–160 characters".into());
+            return Err("Название профиля должно содержать от 1 до 160 символов".into());
         }
         if !(64..=4096).contains(&self.cache_size_mb) {
-            return Err("cache size must be between 64 and 4096 MB".into());
+            return Err("Размер кэша должен быть от 64 до 4096 МБ".into());
         }
         if !self.url.is_empty() {
             normalize_url(&self.url)?;
@@ -452,15 +452,15 @@ impl GameProfile {
 pub fn normalize_url(input: &str) -> Result<String, String> {
     let input = input.trim();
     if input.is_empty() {
-        return Err("enter a game URL".into());
+        return Err("Введите ссылку на игру".into());
     }
     if input.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("URL contains whitespace or control characters".into());
+        return Err("Ссылка содержит пробелы или управляющие символы".into());
     }
     // Backslashes are treated as path separators by special URL schemes and
     // are a common source of host-confusion attacks.
     if input.contains('\\') {
-        return Err("backslashes are not allowed in game URLs".into());
+        return Err("Обратные слеши в ссылках на игры запрещены".into());
     }
 
     let with_scheme = if input.contains("://") {
@@ -470,27 +470,27 @@ pub fn normalize_url(input: &str) -> Result<String, String> {
     };
     let (scheme, rest) = with_scheme
         .split_once("://")
-        .ok_or_else(|| "URL must use HTTP or HTTPS".to_string())?;
+        .ok_or_else(|| "Ссылка должна использовать HTTP или HTTPS".to_string())?;
     let scheme = scheme.to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
-        return Err("only HTTP and HTTPS game URLs are allowed".into());
+        return Err("Разрешены только HTTP и HTTPS".into());
     }
     let authority_end = rest
         .find(|c| matches!(c, '/' | '?' | '#'))
         .unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     if authority.is_empty() || authority.contains('@') {
-        return Err("URL must contain a host and must not contain credentials".into());
+        return Err("Укажите хост без имени пользователя и пароля".into());
     }
     let host = if let Some(bracketed) = authority.strip_prefix('[') {
         let end = bracketed
             .find(']')
-            .ok_or_else(|| "invalid IPv6 host".to_string())?;
+            .ok_or_else(|| "Некорректный IPv6-хост".to_string())?;
         if bracketed[end + 1..].contains(':') {
             // A port after the closing bracket is valid; anything else is not.
             let suffix = &bracketed[end + 1..];
             if !suffix.strip_prefix(':').is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
-                return Err("invalid IPv6 host or port".into());
+                return Err("Некорректный IPv6-хост или порт".into());
             }
         }
         &bracketed[..end]
@@ -499,13 +499,13 @@ pub fn normalize_url(input: &str) -> Result<String, String> {
         let host = &authority[..host_end];
         if let Some(port) = authority.get(host_end..).and_then(|s| s.strip_prefix(':')) {
             if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
-                return Err("invalid URL port".into());
+                return Err("Некорректный порт ссылки".into());
             }
         }
         host
     };
     if host.is_empty() || host.chars().any(|c| c == '/' || c == '?' || c == '#') {
-        return Err("invalid URL host".into());
+        return Err("Некорректный хост ссылки".into());
     }
     Ok(with_scheme)
 }

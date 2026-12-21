@@ -7,11 +7,14 @@ embedded in that window using the Alloy runtime.
 
 ## What is implemented
 
-- A warm native game library with persistent cards, Paste link/Open game controls,
-  a borderless game window and a full-width FPS/CPU/GPU-frame/RAM status strip.
-- Custom minimize, fullscreen, close, Library and floating settings controls.
+- A Russian native game library with persistent cards, Paste link/Launch controls,
+  a left history panel and an in-window left settings panel (no modal dialog).
+- Warm orange and green/blue themes, a full-width FPS/CPU/GPU-frame/RAM status
+  strip, and visible loading/loaded/error states.
+- Custom minimize, monitor fullscreen, close, Library and hide-interface controls.
 - Keyboard shortcuts: Ctrl+O settings, Ctrl+V paste, Ctrl+B library,
-  Ctrl+Enter open, F11 fullscreen and Esc close/leave fullscreen.
+  Ctrl+Enter open, Ctrl+H hide/restore the native interface, F11 fullscreen
+  (also while CEF has keyboard focus), and Esc close/leave fullscreen.
 - HTTP(S)-only URL validation, per-URL persistent profiles and atomic profile saves.
 - Real CEF initialization with the Windows sandbox enabled by default. Startup
   refuses to run unsandboxed unless the explicit diagnostic override
@@ -20,11 +23,16 @@ embedded in that window using the Alloy runtime.
   loop, WebGL/Wasm support through Chromium and optional experimental WebGPU flag.
 - Real Chromium switches for D3D11/ANGLE, software fallback, VSync, low latency,
   uncapped experimental mode, background throttling, disk/media cache and GPU
-  shader cache.
+  shader cache. The resource-saver mode limits background networking, renderer
+  count and cache growth; the Efficient preset keeps hardware acceleration while
+  selecting the Windows minimum-power GPU preference.
 - Per-user Windows GPU preference, conservative process priority (never realtime),
   process-tree RAM monitoring, Windows system CPU/RAM sampling and optional rAF
   FPS/frame-time/input-to-next-frame measurement. The GPU FRAME value is rAF
   frame time, not a claimed GPU adapter utilization percentage.
+- Russian CEF locale and a native journal button. CEF diagnostics are written to
+  `%LOCALAPPDATA%\Vortex\cef.log`; UI errors and launch state are also appended
+  to `%LOCALAPPDATA%\Vortex\vortex-ui.log`.
 - Local-only settings storage; no analytics or remote telemetry.
 
 ## Build and test on Windows
@@ -40,10 +48,11 @@ rustup target add x86_64-pc-windows-msvc
 The script downloads the exact CEF archive, verifies its upstream SHA1, builds
 `vortex_cef.dll`, runs the Rust tests and builds the Rust `vortex.dll` client.
 It stages CEF's `bootstrap.exe` as `vortex.exe` beside that client DLL (CEF's
-M138+ Windows sandbox layout), copies the CEF runtime, smoke-tests `--help` with
-a timeout, creates a ZIP and builds an Inno Setup installer. The CI file
-`.github/workflows/windows-release.yml` performs the same build on `windows-2025`
-and uploads the artifacts.
+M138+ Windows sandbox layout), copies the CEF runtime, smoke-tests `--help`,
+checks that the native library window stays alive, performs a real CEF load of
+`https://example.com`, creates a ZIP and builds an Inno Setup installer. The CI
+file `.github/workflows/windows-release.yml` performs the same build on
+`windows-2025` and uploads the artifacts.
 
 To build without the installer:
 
@@ -70,7 +79,10 @@ depends on the game, CPU/GPU, drivers, display refresh rate and CEF/Chromium.
 Windows GPU preference is a per-user preference, not a guarantee that every
 Chromium process uses a particular adapter. Graphics flag changes require a restart;
 the UI says so instead of claiming a live change. The optional WebGPU and uncapped
-modes can be unstable on some games/drivers.
+modes can be unstable on some games/drivers. There is no honest hard VRAM cap in
+CEF: use the software-rendering option when maximum GPU-memory reduction is more
+important than compatibility. The resource saver reduces background work but does
+not claim to limit a game's own driver allocations.
 
 The application does not modify anti-cheat components and does not attach to or
 influence other applications' processes. Process priority applies only to Vortex's

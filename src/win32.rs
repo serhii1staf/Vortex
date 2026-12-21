@@ -1,7 +1,7 @@
 #![cfg(windows)]
 #![allow(non_snake_case, non_camel_case_types, dead_code)]
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 
 pub type BOOL = i32;
 pub type BYTE = u8;
