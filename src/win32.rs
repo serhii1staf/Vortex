@@ -19,6 +19,7 @@ pub type HWND = *mut c_void;
 pub type HINSTANCE = *mut c_void;
 pub type HMODULE = *mut c_void;
 pub type HDC = *mut c_void;
+pub type HBITMAP = *mut c_void;
 pub type HFONT = *mut c_void;
 pub type HBRUSH = *mut c_void;
 pub type HCURSOR = *mut c_void;
@@ -265,6 +266,8 @@ pub const WM_SETFONT: UINT = 0x0030;
 pub const WM_GETFONT: UINT = 0x0031;
 pub const CB_ADDSTRING: UINT = 0x0143;
 pub const CB_SETCURSEL: UINT = 0x014E;
+pub const CB_SETDROPPEDWIDTH: UINT = 0x0160;
+pub const CB_SETDROPPEDCONTROLHEIGHT: UINT = 0x0165;
 pub const CB_GETCURSEL: UINT = 0x0147;
 pub const CB_GETLBTEXT: UINT = 0x0148;
 pub const CB_GETLBTEXTLEN: UINT = 0x0149;
@@ -299,8 +302,10 @@ pub const COLOR_BTNFACE: i32 = 15;
 pub const COLOR_BTNTEXT: i32 = 18;
 pub const TRANSPARENT: i32 = 1;
 pub const OPAQUE: i32 = 2;
+pub const SRCCOPY: DWORD = 0x00CC0020;
 pub const BLACK: u32 = 0x000000;
 pub const WHITE: u32 = 0xFFFFFF;
+pub const HOLLOW_BRUSH: i32 = 5;
 pub const RGB_DARK: u32 = 0x00141414;
 pub const RGB_PANEL: u32 = 0x001D1D22;
 pub const RGB_ACCENT: u32 = 0x00A78BFA;
@@ -312,19 +317,19 @@ pub const RGB_MUTED: u32 = 0x00A0A0AA;
 pub const fn rgb(red: u32, green: u32, blue: u32) -> u32 {
     red | (green << 8) | (blue << 16)
 }
-pub const RGB_WARM_BACKGROUND: u32 = rgb(0xF7, 0xF1, 0xE8);
-pub const RGB_WARM_SIDEBAR: u32 = rgb(0xF1, 0xE8, 0xDC);
-pub const RGB_WARM_PANEL: u32 = rgb(0xFF, 0xFC, 0xF7);
-pub const RGB_WARM_CARD: u32 = rgb(0xFF, 0xF8, 0xF0);
+pub const RGB_WARM_BACKGROUND: u32 = rgb(0xF3, 0xE2, 0xCF);
+pub const RGB_WARM_SIDEBAR: u32 = rgb(0xE9, 0xD2, 0xB8);
+pub const RGB_WARM_PANEL: u32 = rgb(0xF9, 0xEB, 0xDC);
+pub const RGB_WARM_CARD: u32 = rgb(0xF3, 0xDF, 0xC8);
 pub const RGB_WARM_ACCENT: u32 = rgb(0xC2, 0x5A, 0x28);
 pub const RGB_WARM_TEXT: u32 = rgb(0x32, 0x2A, 0x26);
 pub const RGB_WARM_MUTED: u32 = rgb(0x7A, 0x6A, 0x60);
 pub const RGB_WARM_BORDER: u32 = rgb(0xE7, 0xD8, 0xC8);
 pub const RGB_WARM_ON_ACCENT: u32 = rgb(0xFF, 0xFF, 0xFF);
-pub const RGB_GREEN_BLUE_BACKGROUND: u32 = rgb(0xF0, 0xF7, 0xF5);
-pub const RGB_GREEN_BLUE_SIDEBAR: u32 = rgb(0xE2, 0xEF, 0xEB);
-pub const RGB_GREEN_BLUE_PANEL: u32 = rgb(0xFB, 0xFE, 0xFD);
-pub const RGB_GREEN_BLUE_CARD: u32 = rgb(0xF4, 0xFB, 0xF8);
+pub const RGB_GREEN_BLUE_BACKGROUND: u32 = rgb(0xE4, 0xF0, 0xEB);
+pub const RGB_GREEN_BLUE_SIDEBAR: u32 = rgb(0xD5, 0xE8, 0xE1);
+pub const RGB_GREEN_BLUE_PANEL: u32 = rgb(0xE8, 0xF3, 0xEF);
+pub const RGB_GREEN_BLUE_CARD: u32 = rgb(0xDC, 0xEF, 0xE8);
 pub const RGB_GREEN_BLUE_ACCENT: u32 = rgb(0x24, 0x6F, 0xB5);
 pub const RGB_GREEN_BLUE_SECONDARY: u32 = rgb(0x2E, 0x9B, 0x78);
 pub const RGB_GREEN_BLUE_TEXT: u32 = rgb(0x20, 0x35, 0x3A);
@@ -431,6 +436,7 @@ extern "system" {
     ) -> HWND;
     pub fn DestroyWindow(hwnd: HWND) -> BOOL;
     pub fn ShowWindow(hwnd: HWND, command: i32) -> BOOL;
+    pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
     pub fn UpdateWindow(hwnd: HWND) -> BOOL;
     pub fn DefWindowProcW(hwnd: HWND, message: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
     pub fn PostQuitMessage(exit_code: i32);
@@ -485,11 +491,26 @@ extern "system" {
     pub fn EndPaint(hwnd: HWND, paint: *const PAINTSTRUCT) -> BOOL;
     pub fn GetDC(hwnd: HWND) -> HDC;
     pub fn ReleaseDC(hwnd: HWND, dc: HDC) -> i32;
+    pub fn CreateCompatibleDC(dc: HDC) -> HDC;
+    pub fn CreateCompatibleBitmap(dc: HDC, width: i32, height: i32) -> HBITMAP;
+    pub fn DeleteDC(dc: HDC) -> BOOL;
+    pub fn BitBlt(
+        dest: HDC,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        source: HDC,
+        source_x: i32,
+        source_y: i32,
+        operation: DWORD,
+    ) -> BOOL;
     pub fn FillRect(dc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
     pub fn TextOutW(dc: HDC, x: i32, y: i32, text: *const u16, count: i32) -> BOOL;
     pub fn SetBkMode(dc: HDC, mode: i32) -> i32;
     pub fn SetTextColor(dc: HDC, color: u32) -> u32;
     pub fn CreateSolidBrush(color: u32) -> HBRUSH;
+    pub fn GetStockObject(object: i32) -> HGDIOBJ;
     pub fn DeleteObject(object: HGDIOBJ) -> BOOL;
     pub fn SelectObject(dc: HDC, object: HGDIOBJ) -> HGDIOBJ;
     pub fn Ellipse(dc: HDC, left: i32, top: i32, right: i32, bottom: i32) -> BOOL;

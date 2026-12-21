@@ -8,7 +8,8 @@ embedded in that window using the Alloy runtime.
 ## What is implemented
 
 - A Russian native game library with persistent cards, Paste link/Launch controls,
-  a left history panel and an in-window left settings panel (no modal dialog).
+  a left history panel and a large centered in-window settings module (no separate
+  operating-system window).
 - Warm orange and green/blue themes, a full-width FPS/CPU/GPU-frame/RAM status
   strip, and visible loading/loaded/error states.
 - Custom minimize, monitor fullscreen, close, Library and hide-interface controls.

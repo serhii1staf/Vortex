@@ -157,6 +157,21 @@ try {
         throw 'CEF page smoke timed out'
     }
     Write-Host 'CEF page reached the loaded state.'
+    Write-Host 'Checking that the loaded page remains stable...'
+    Start-Sleep -Seconds 8
+    if ($PageProcess.HasExited) {
+        Write-Host "Loaded page process exited with code $($PageProcess.ExitCode)."
+        Get-Content $PageUiLog, $PageOut, $PageErr -ErrorAction SilentlyContinue
+        throw 'CEF page did not remain stable after loading'
+    }
+    if (Test-Path $PageUiLog) {
+        $PageLog = Get-Content $PageUiLog -Raw -ErrorAction SilentlyContinue
+        if ($PageLog -match 'ERROR|Ошибка загрузки|Не удалось открыть|Не удалось инициализировать|Не удалось сохранить') {
+            Write-Host $PageLog
+            throw 'CEF page reported an error during stability check'
+        }
+    }
+    Write-Host 'CEF page remained stable after loading.'
 } finally {
     if (-not $PageProcess.HasExited) {
         & taskkill /PID $PageProcess.Id /T /F | Out-Null

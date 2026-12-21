@@ -449,10 +449,13 @@ void VORTEX_CEF_CALL vortex_cef_close_browser(int32_t force_close) {
 }
 
 void VORTEX_CEF_CALL vortex_cef_shutdown(void) {
-  if (!g_initialized.exchange(false)) return;
+  if (!g_initialized.load()) return;
+  // Keep the application and client alive while CEF tears down its browsers.
+  // Clearing them first can leave shutdown callbacks without a valid client.
+  CefShutdown();
+  g_initialized.store(false);
   g_client = nullptr;
   g_app = nullptr;
-  CefShutdown();
 }
 
 void VORTEX_CEF_CALL vortex_cef_get_stats(VortexStats* stats) {

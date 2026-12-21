@@ -195,9 +195,15 @@ fn combo(
         x,
         y,
         width,
-        220,
+        26,
         CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
     );
+    // The collapsed combo box must not occupy the dropdown's height. Otherwise
+    // each combo overlaps the following settings rows and swallows clicks.
+    unsafe {
+        SendMessageW(hwnd, CB_SETDROPPEDWIDTH, width as WPARAM, 0);
+        SendMessageW(hwnd, CB_SETDROPPEDCONTROLHEIGHT, 220, 0);
+    }
     for item in items {
         let item = wide(item);
         unsafe {
@@ -253,7 +259,15 @@ fn hide(hwnd: HWND) {
 }
 
 fn set_visible(hwnd: HWND, visible: bool) {
-    if visible { show(hwnd) } else { hide(hwnd) }
+    if hwnd.is_null() {
+        return;
+    }
+    let currently_visible = unsafe { IsWindowVisible(hwnd) } != FALSE;
+    if visible && !currently_visible {
+        show(hwnd);
+    } else if !visible && currently_visible {
+        hide(hwnd);
+    }
 }
 
 fn fill_rect(dc: HDC, rect: RECT, color: u32) {
@@ -373,6 +387,7 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
         returning_to_library: false,
         launch_mode: true,
         settings_open: false,
+        settings_rect: RECT::default(),
         ui_hidden: false,
         fullscreen: false,
         restore_ui_on_fullscreen_exit: false,
@@ -468,12 +483,16 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
     let stats = app.api.stats();
     if stats.browser_ready != 0 || stats.browser_pending != 0 {
         app.api.close_browser(true);
-        for _ in 0..20 {
+        for _ in 0..100 {
             let stats = app.api.stats();
             if stats.browser_ready == 0 && stats.browser_pending == 0 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+        let stats = app.api.stats();
+        if stats.browser_ready != 0 || stats.browser_pending != 0 {
+            app.log("CEF browser did not finish closing before shutdown");
         }
     }
     app.api.shutdown();
@@ -490,7 +509,7 @@ fn data_directory() -> PathBuf {
     base.join("Vortex")
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct UiMetrics {
     fps: i32,
     frame_time_ms: f64,
@@ -573,6 +592,7 @@ struct App {
     returning_to_library: bool,
     launch_mode: bool,
     settings_open: bool,
+    settings_rect: RECT,
     ui_hidden: bool,
     fullscreen: bool,
     restore_ui_on_fullscreen_exit: bool,
@@ -649,7 +669,7 @@ impl App {
             }
         }
         self.panel_brush = unsafe { CreateSolidBrush(p.panel) };
-        self.edit_brush = unsafe { CreateSolidBrush(rgb(0xFF, 0xFF, 0xFF)) };
+        self.edit_brush = unsafe { CreateSolidBrush(p.card) };
         self.accent_brush = unsafe { CreateSolidBrush(p.accent) };
     }
 
@@ -667,7 +687,7 @@ impl App {
         let input_width = (controls_width - 260).max(140);
 
         self.card_rects.clear();
-        if !self.settings_open && !self.ui_hidden {
+        if !self.ui_hidden {
             let cards: Vec<(String, String)> = self
                 .store
                 .profiles()
@@ -694,25 +714,25 @@ impl App {
         }
 
         unsafe {
-            MoveWindow(self.min_button, w - 152, 8, 36, 28, TRUE);
-            MoveWindow(self.fullscreen_button, w - 108, 8, 36, 28, TRUE);
-            MoveWindow(self.close_button, w - 64, 8, 36, 28, TRUE);
-            MoveWindow(self.hide_ui_button, w - 252, 8, 88, 28, TRUE);
-            MoveWindow(self.library_button, w - 394, 8, 132, 28, TRUE);
+            MoveWindow(self.min_button, w - 152, 8, 36, 28, FALSE);
+            MoveWindow(self.fullscreen_button, w - 108, 8, 36, 28, FALSE);
+            MoveWindow(self.close_button, w - 64, 8, 36, 28, FALSE);
+            MoveWindow(self.hide_ui_button, w - 252, 8, 88, 28, FALSE);
+            MoveWindow(self.library_button, w - 394, 8, 132, 28, FALSE);
             MoveWindow(
                 self.settings_button,
                 18,
                 h - STATS_BAR_HEIGHT - 56,
                 44,
                 44,
-                TRUE,
+                FALSE,
             );
-            MoveWindow(self.launch_title, start_x, 154, controls_width, 28, TRUE);
-            MoveWindow(self.launch_hint, start_x, 192, controls_width, 28, TRUE);
-            MoveWindow(self.launch_url, start_x, 244, input_width, 40, TRUE);
-            MoveWindow(self.paste_button, start_x + input_width + 10, 244, 110, 40, TRUE);
-            MoveWindow(self.launch_button, start_x + input_width + 130, 244, 130, 40, TRUE);
-            MoveWindow(self.status_label, content_x, TITLE_HEIGHT + 5, content_width, 24, TRUE);
+            MoveWindow(self.launch_title, start_x, 154, controls_width, 28, FALSE);
+            MoveWindow(self.launch_hint, start_x, 192, controls_width, 28, FALSE);
+            MoveWindow(self.launch_url, start_x, 244, input_width, 40, FALSE);
+            MoveWindow(self.paste_button, start_x + input_width + 10, 244, 110, 40, FALSE);
+            MoveWindow(self.launch_button, start_x + input_width + 130, 244, 130, 40, FALSE);
+            MoveWindow(self.status_label, content_x, TITLE_HEIGHT + 5, content_width, 24, FALSE);
             if self.browser_hwnd.is_null() {
                 self.browser_hwnd = self.api.browser_hwnd();
             }
@@ -729,9 +749,19 @@ impl App {
                 } else {
                     (0, TITLE_HEIGHT, w, (h - TITLE_HEIGHT - STATS_BAR_HEIGHT).max(1))
                 };
-                MoveWindow(self.browser_hwnd, x, y, browser_w, browser_h, TRUE);
+                MoveWindow(self.browser_hwnd, x, y, browser_w, browser_h, FALSE);
             }
         }
+        self.settings_rect = if self.settings_open && !self.ui_hidden {
+            self.settings.layout(RECT {
+                left: SIDEBAR_WIDTH,
+                top: TITLE_HEIGHT,
+                right: w,
+                bottom: (h - STATS_BAR_HEIGHT).max(TITLE_HEIGHT),
+            })
+        } else {
+            RECT::default()
+        };
         self.update_visibility();
     }
 
@@ -741,7 +771,10 @@ impl App {
         set_visible(self.fullscreen_button, chrome);
         set_visible(self.close_button, chrome);
         set_visible(self.hide_ui_button, chrome);
-        set_visible(self.library_button, chrome && !self.launch_mode);
+        set_visible(
+            self.library_button,
+            chrome && !self.launch_mode && !self.settings_open,
+        );
         set_visible(self.settings_button, chrome && !self.settings_open);
         for hwnd in [
             self.launch_title,
@@ -750,15 +783,18 @@ impl App {
             self.paste_button,
             self.launch_button,
         ] {
-            set_visible(hwnd, chrome && self.launch_mode);
+            set_visible(hwnd, chrome && self.launch_mode && !self.settings_open);
         }
-        set_visible(self.status_label, chrome && !self.launch_mode);
+        set_visible(
+            self.status_label,
+            chrome && !self.launch_mode && !self.settings_open,
+        );
         self.settings.set_visible(chrome && self.settings_open);
         // Hiding the native interface must not hide the game itself. The browser
         // is moved to the full client area by layout() in that mode.
         set_visible(
             self.browser_hwnd,
-            !self.launch_mode && !self.browser_hwnd.is_null(),
+            !self.launch_mode && !self.settings_open && !self.browser_hwnd.is_null(),
         );
     }
 
@@ -971,7 +1007,9 @@ impl App {
         self.closing_since = Some(Instant::now());
         let stats = self.api.stats();
         if stats.browser_ready != 0 || stats.browser_pending != 0 {
-            self.api.close_browser(false);
+            // Do not let a page's beforeunload handler trap the native window.
+            // The user explicitly requested application shutdown.
+            self.api.close_browser(true);
         } else {
             unsafe {
                 DestroyWindow(self.hwnd);
@@ -1014,16 +1052,23 @@ impl App {
                     }
                     work
                 };
-                SetWindowLongPtrW(self.hwnd, GWL_STYLE, WS_POPUP as isize);
+                SetWindowLongPtrW(
+                    self.hwnd,
+                    GWL_STYLE,
+                    (WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) as isize,
+                );
+                // Do not pass a truncated 32-bit HWND_TOPMOST sentinel on
+                // x64. Z-order is independent from covering the monitor.
                 SetWindowPos(
                     self.hwnd,
-                    HWND_TOPMOST_VALUE as HWND,
+                    null_mut(),
                     rect.left,
                     rect.top,
                     rect.right - rect.left,
                     rect.bottom - rect.top,
-                    SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                    SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOZORDER,
                 );
+                SetForegroundWindow(self.hwnd);
             }
             self.fullscreen = true;
             self.fullscreen_from_cef = from_cef;
@@ -1032,12 +1077,12 @@ impl App {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, self.saved_style);
                 SetWindowPos(
                     self.hwnd,
-                    HWND_NOTOPMOST_VALUE as HWND,
+                    null_mut(),
                     self.saved_rect.left,
                     self.saved_rect.top,
                     self.saved_rect.right - self.saved_rect.left,
                     self.saved_rect.bottom - self.saved_rect.top,
-                    SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                    SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOZORDER,
                 );
             }
             self.fullscreen = false;
@@ -1065,8 +1110,13 @@ impl App {
     fn on_timer(&mut self) {
         let stats = self.api.stats();
         if stats.browser_ready != 0 {
-            if self.browser_hwnd.is_null() {
+            if self.browser_hwnd.is_null() && !self.closing && !self.returning_to_library {
                 self.browser_hwnd = self.api.browser_hwnd();
+                if !self.browser_hwnd.is_null() {
+                    // CEF creates a windowed browser with a 1x1 initial rect.
+                    // Apply the real layout as soon as its HWND becomes available.
+                    self.layout();
+                }
             }
             let title = self.api.title();
             if !title.is_empty() && title != self.last_title {
@@ -1090,7 +1140,7 @@ impl App {
                         self.log("Загрузка страницы");
                     }
                     1 => {
-                        set_window_text(self.status_label, "Игра запущена");
+                        set_window_text(self.status_label, "Страница загружена");
                         self.log("Страница загружена");
                     }
                     _ => {
@@ -1146,7 +1196,7 @@ impl App {
         }
         if self.last_update.elapsed() >= Duration::from_millis(500) {
             self.last_update = Instant::now();
-            self.metrics = UiMetrics {
+            let metrics = UiMetrics {
                 fps: if self.profile.monitor && stats.browser_ready != 0 {
                     stats.fps
                 } else {
@@ -1159,8 +1209,20 @@ impl App {
                 ram_percent: process::memory_load_percent(),
                 memory_mb: process::process_memory_mb(),
             };
-            unsafe {
-                InvalidateRect(self.hwnd, null(), FALSE);
+            let changed = metrics != self.metrics;
+            self.metrics = metrics;
+            if changed && !self.ui_hidden {
+                let mut client: RECT = unsafe { zeroed() };
+                unsafe {
+                    GetClientRect(self.hwnd, &mut client);
+                    let update = RECT {
+                        left: 0,
+                        top: (client.bottom - STATS_BAR_HEIGHT).max(0),
+                        right: client.right,
+                        bottom: client.bottom,
+                    };
+                    InvalidateRect(self.hwnd, &update, FALSE);
+                }
             }
         }
     }
@@ -1177,12 +1239,52 @@ impl App {
         }
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
-        let p = palette(self.theme);
-        if self.ui_hidden {
-            fill_rect(dc, rect, rgb(0x08, 0x0B, 0x10));
+        if w <= 0 || h <= 0 {
             unsafe {
                 EndPaint(self.hwnd, &paint);
             }
+            return;
+        }
+        let buffer_dc = unsafe { CreateCompatibleDC(dc) };
+        let bitmap = if buffer_dc.is_null() {
+            null_mut()
+        } else {
+            unsafe { CreateCompatibleBitmap(dc, w, h) }
+        };
+        if buffer_dc.is_null() || bitmap.is_null() {
+            self.paint_content(dc, rect);
+            if !bitmap.is_null() {
+                unsafe {
+                    DeleteObject(bitmap as HGDIOBJ);
+                }
+            }
+            if !buffer_dc.is_null() {
+                unsafe {
+                    DeleteDC(buffer_dc);
+                }
+            }
+            unsafe {
+                EndPaint(self.hwnd, &paint);
+            }
+            return;
+        }
+        let old_bitmap = unsafe { SelectObject(buffer_dc, bitmap as HGDIOBJ) };
+        self.paint_content(buffer_dc, rect);
+        unsafe {
+            BitBlt(dc, 0, 0, w, h, buffer_dc, 0, 0, SRCCOPY);
+            SelectObject(buffer_dc, old_bitmap);
+            DeleteObject(bitmap as HGDIOBJ);
+            DeleteDC(buffer_dc);
+            EndPaint(self.hwnd, &paint);
+        }
+    }
+
+    fn paint_content(&self, dc: HDC, rect: RECT) {
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        let p = palette(self.theme);
+        if self.ui_hidden {
+            fill_rect(dc, rect, rgb(0x08, 0x0B, 0x10));
             return;
         }
         fill_gradient(dc, rect, p.background, p.secondary);
@@ -1199,7 +1301,7 @@ impl App {
         draw_text(dc, 20, 11, "Vortex", self.title_font, p.text, 150);
         draw_text(dc, 130, 15, "НАТИВНАЯ БИБЛИОТЕКА", self.font, p.muted, 250);
 
-        if !self.settings_open {
+        if !self.ui_hidden {
             fill_rect(
                 dc,
                 RECT {
@@ -1264,17 +1366,6 @@ impl App {
                     card.right - card.left - 34,
                 );
             }
-        } else {
-            fill_rect(
-                dc,
-                RECT {
-                    left: 0,
-                    top: TITLE_HEIGHT,
-                    right: SIDEBAR_WIDTH,
-                    bottom: (h - STATS_BAR_HEIGHT).max(TITLE_HEIGHT),
-                },
-                p.sidebar,
-            );
         }
 
         if self.launch_mode {
@@ -1366,13 +1457,26 @@ impl App {
             draw_text(dc, x, bar_top + 12, label, self.font, p.muted, column_width - 20);
             draw_text(dc, x, bar_top + 39, value, self.title_font, p.text, column_width - 20);
         }
-        unsafe {
-            EndPaint(self.hwnd, &paint);
+        if self.settings_open && self.settings_rect.right > self.settings_rect.left {
+            let content = RECT {
+                left: SIDEBAR_WIDTH,
+                top: TITLE_HEIGHT,
+                right: w,
+                bottom: (h - STATS_BAR_HEIGHT).max(TITLE_HEIGHT),
+            };
+            fill_rect(dc, content, p.background);
+            fill_rect(dc, self.settings_rect, p.card);
+            let r = self.settings_rect;
+            fill_rect(dc, RECT { left: r.left, top: r.top, right: r.right, bottom: r.top + 1 }, p.border);
+            fill_rect(dc, RECT { left: r.left, top: r.bottom - 1, right: r.right, bottom: r.bottom }, p.border);
+            fill_rect(dc, RECT { left: r.left, top: r.top, right: r.left + 1, bottom: r.bottom }, p.border);
+            fill_rect(dc, RECT { left: r.right - 1, top: r.top, right: r.right, bottom: r.bottom }, p.border);
         }
     }
 
     fn hit_test(&self, lparam: LPARAM) -> i32 {
-        if self.ui_hidden {
+        if self.ui_hidden || self.fullscreen {
+            // A fullscreen window has no resize border or draggable caption.
             return HTCLIENT;
         }
         let x = (lparam as u64 & 0xffff) as u16 as i16 as i32;
@@ -1421,13 +1525,23 @@ impl App {
         self.settings.populate(&self.profile, self.theme);
         self.layout();
         unsafe {
+            InvalidateRect(self.hwnd, null(), FALSE);
             SetFocus(self.settings.name_edit);
         }
     }
 
     fn close_settings(&mut self) {
+        let was_open = self.settings_open;
+        let saved_theme = self.settings.theme;
         self.settings_open = false;
+        if was_open && self.theme != saved_theme {
+            self.theme = saved_theme;
+            self.update_brushes();
+        }
         self.layout();
+        unsafe {
+            InvalidateRect(self.hwnd, null(), FALSE);
+        }
         if self.launch_mode {
             unsafe {
                 SetFocus(self.launch_url);
@@ -1451,6 +1565,7 @@ impl App {
         self.profile = updated.clone();
         self.settings.profile = updated.clone();
         self.theme = new_theme;
+        self.settings.theme = new_theme;
         let preferences = UiPreferences { theme: new_theme };
         if let Err(error) = preferences.save(&self.preferences_path) {
             self.log(&format!("Не удалось сохранить тему: {error}"));
@@ -1652,7 +1767,20 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
     let app = &mut *APP_STATE;
     match message {
         WM_CLOSE => {
-            app.request_close();
+            if app.closing {
+                // CEF can send a second close notification to the parent window.
+                // Escalate to a forced browser close instead of recursively
+                // requesting another close or leaving the window trapped.
+                let stats = app.api.stats();
+                if stats.browser_ready != 0 || stats.browser_pending != 0 {
+                    app.api.close_browser(true);
+                }
+            } else if app.returning_to_library {
+                // Closing the browser for the library transition must not be
+                // mistaken for a request to terminate Vortex.
+            } else {
+                app.request_close();
+            }
             0
         }
         WM_DESTROY => {
@@ -1750,7 +1878,8 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
                 SC_MINIMIZE => {
                     ShowWindow(hwnd, SW_SHOWMINIMIZED);
                 }
-                SC_MAXIMIZE | SC_RESTORE => app.toggle_fullscreen(),
+                SC_MAXIMIZE => app.set_fullscreen(true, false),
+                SC_RESTORE => app.set_fullscreen(false, false),
                 _ => return DefWindowProcW(hwnd, message, wparam, lparam),
             }
             0
@@ -1759,6 +1888,15 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
             let id = (wparam & 0xffff) as i32;
             let notification = (wparam >> 16) as u32;
             if app.is_settings_command(id) {
+                if id == ID_THEME && notification == CBN_SELCHANGE {
+                    app.theme = app.settings.selected_theme();
+                    app.update_brushes();
+                    app.layout();
+                    unsafe {
+                        InvalidateRect(app.hwnd, null(), FALSE);
+                    }
+                    return 0;
+                }
                 if notification == BN_CLICKED {
                     match id {
                         IDSave => app.save_settings(),
@@ -1808,7 +1946,9 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
                     }
                 }
                 WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => (p.text, app.edit_brush),
-                _ => (p.text, app.panel_brush),
+                // Labels sit on both solid panels and gradients. A hollow
+                // brush avoids white rectangles and repeated background flicker.
+                _ => (p.text, unsafe { GetStockObject(HOLLOW_BRUSH) } as HBRUSH),
             };
             unsafe {
                 SetBkMode(dc, TRANSPARENT);
@@ -1837,6 +1977,7 @@ struct SettingsControls {
     profile: GameProfile,
     theme: UiTheme,
     all: Vec<HWND>,
+    placements: Vec<(HWND, RECT)>,
     name_edit: HWND,
     backend_combo: HWND,
     gpu_combo: HWND,
@@ -1862,6 +2003,7 @@ impl SettingsControls {
             profile: GameProfile::default(),
             theme: UiTheme::Warm,
             all: Vec::new(),
+            placements: Vec::new(),
             name_edit: null_mut(),
             backend_combo: null_mut(),
             gpu_combo: null_mut(),
@@ -1978,7 +2120,86 @@ impl SettingsControls {
         ));
         set_font(note, make_font(12, 400));
         self.all = all;
+        self.capture_placements(parent);
         self.set_visible(false);
+    }
+
+    fn capture_placements(&mut self, parent: HWND) {
+        self.placements.clear();
+        for hwnd in &self.all {
+            let mut screen: RECT = unsafe { zeroed() };
+            if unsafe { GetWindowRect(*hwnd, &mut screen) } == FALSE {
+                continue;
+            }
+            let width = screen.right - screen.left;
+            let height = screen.bottom - screen.top;
+            let mut origin = POINT { x: screen.left, y: screen.top };
+            if unsafe { ScreenToClient(parent, &mut origin) } == FALSE {
+                continue;
+            }
+            self.placements.push((
+                *hwnd,
+                RECT {
+                    left: origin.x,
+                    top: origin.y,
+                    right: origin.x + width,
+                    bottom: origin.y + height,
+                },
+            ));
+        }
+    }
+
+    fn layout(&mut self, available: RECT) -> RECT {
+        if self.placements.is_empty() {
+            return available;
+        }
+        let mut design = RECT {
+            left: i32::MAX,
+            top: i32::MAX,
+            right: i32::MIN,
+            bottom: i32::MIN,
+        };
+        for (_, rect) in &self.placements {
+            design.left = design.left.min(rect.left);
+            design.top = design.top.min(rect.top);
+            design.right = design.right.max(rect.right);
+            design.bottom = design.bottom.max(rect.bottom);
+        }
+        let design_width = (design.right - design.left).max(1);
+        let design_height = (design.bottom - design.top).max(1);
+        let margin = 16;
+        let available_width = (available.right - available.left).max(320);
+        let available_height = (available.bottom - available.top).max(240);
+        let max_width = (available_width - margin * 2).max(280);
+        let max_height = (available_height - margin * 2).max(240);
+        let width = max_width.min(920);
+        let height = max_height.min(680);
+        let left = available.left + (available_width - width) / 2;
+        let top = available.top + (available_height - height) / 2;
+        let outer = RECT {
+            left,
+            top,
+            right: left + width,
+            bottom: top + height,
+        };
+        let inner = RECT {
+            left: left + 24,
+            top: top + 24,
+            right: left + width - 24,
+            bottom: top + height - 24,
+        };
+        let scale_x = (inner.right - inner.left) as f32 / design_width as f32;
+        let scale_y = (inner.bottom - inner.top) as f32 / design_height as f32;
+        for (hwnd, rect) in &self.placements {
+            let x = inner.left + ((rect.left - design.left) as f32 * scale_x) as i32;
+            let y = inner.top + ((rect.top - design.top) as f32 * scale_y) as i32;
+            let width = ((rect.right - rect.left) as f32 * scale_x).max(20.0) as i32;
+            let height = ((rect.bottom - rect.top) as f32 * scale_y).max(18.0) as i32;
+            unsafe {
+                MoveWindow(*hwnd, x, y, width, height, FALSE);
+            }
+        }
+        outer
     }
 
     fn set_visible(&self, visible: bool) {
