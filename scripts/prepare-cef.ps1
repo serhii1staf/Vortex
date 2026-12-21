@@ -28,30 +28,16 @@ $Archive = Join-Path $Destination $CEF_ARCHIVE
 $EncodedVersion = $CEF_VERSION.Replace('+', '%2B')
 $DownloadUrl = "https://cef-builds.spotifycdn.com/cef_binary_${EncodedVersion}_windows64_minimal.tar.bz2"
 Write-Host "Downloading CEF $CEF_VERSION (verified by upstream SHA1)..."
-Invoke-WebRequest -Uri $DownloadUrl -OutFile $Archive -UseBasicParsing
+Invoke-WebRequest -Uri $DownloadUrl -OutFile $Archive -UseBasicParsing -TimeoutSec 180
 $ActualHash = (Get-FileHash -Path $Archive -Algorithm SHA1).Hash.ToLower()
 if ($ActualHash -ne $CEF_SHA1) {
     Remove-Item $Archive -Force -ErrorAction SilentlyContinue
     throw "CEF SHA1 mismatch. Expected $CEF_SHA1, got $ActualHash"
 }
 
-Write-Host "Extracting CEF..."
-& tar -xf $Archive -C $Destination
+Write-Host "Extracting CEF (strip the official versioned top-level directory)..."
+& tar -xf $Archive -C $Destination --strip-components=1 -v
 if ($LASTEXITCODE -ne 0) { throw "tar could not extract the CEF archive" }
-
-# Official CEF archives contain a versioned top-level directory. Normalize it
-# to Destination so CMake and the packaging script always use the same root.
-$FoundDll = Get-ChildItem -Path $Destination -Recurse -Filter 'libcef.dll' -File |
-    Where-Object { $_.Directory.Name -eq 'Release' } | Select-Object -First 1
-if (-not $FoundDll) {
-    Get-ChildItem -Path $Destination -Force | Select-Object Name, FullName
-    throw 'CEF Release/libcef.dll is missing after extraction'
-}
-$CefRoot = Split-Path $FoundDll.Directory.FullName -Parent
-if ($CefRoot -ne $Destination) {
-    Get-ChildItem -Path $CefRoot -Force | Move-Item -Destination $Destination -Force
-    Remove-Item -Path $CefRoot -Recurse -Force
-}
 $ReleaseDll = Join-Path $Destination 'Release\libcef.dll'
 if (-not (Test-Path $ReleaseDll)) { throw 'CEF Release/libcef.dll is missing after normalization' }
 Remove-Item $Archive -Force
