@@ -19,10 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Rust toolchain
-        uses: dtolnay/rust-action@v3
-        with:
-          toolchain: stable
-          target: x86_64-pc-windows-msvc
+        shell: pwsh
+        run: |
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
       - name: Build, test and package
         shell: pwsh
         run: ./scripts/build-windows.ps1
