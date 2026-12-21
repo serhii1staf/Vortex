@@ -192,6 +192,17 @@ pub const WM_MOUSEMOVE: UINT = 0x0200;
 pub const WM_KEYDOWN: UINT = 0x0100;
 pub const WM_SYSKEYDOWN: UINT = 0x0104;
 pub const WM_INPUTLANGCHANGEREQUEST: UINT = 0x0050;
+pub const WM_PASTE: UINT = 0x0302;
+pub const WM_CTLCOLORBTN: UINT = 0x0135;
+pub const WM_CTLCOLOREDIT: UINT = 0x0133;
+pub const WM_CTLCOLORLISTBOX: UINT = 0x0134;
+pub const WM_CTLCOLORSTATIC: UINT = 0x0138;
+
+pub const VK_BACK: usize = 0x08;
+pub const VK_RETURN: usize = 0x0D;
+pub const VK_ESCAPE: usize = 0x1B;
+pub const VK_CONTROL: usize = 0x11;
+pub const VK_F11: usize = 0x7A;
 
 pub const WM_APP: UINT = 0x8000;
 pub const WM_APP_SETTINGS: UINT = WM_APP + 1;
@@ -218,6 +229,8 @@ pub const IDEditUrl: i32 = 6;
 pub const IDSave: i32 = 7;
 pub const IDCancel: i32 = 8;
 pub const IDAuto: i32 = 9;
+pub const IDPaste: i32 = 10;
+pub const IDLibrary: i32 = 11;
 
 pub const BS_PUSHBUTTON: DWORD = 0x00000000;
 pub const BS_AUTOCHECKBOX: DWORD = 0x00000003;
@@ -274,6 +287,21 @@ pub const RGB_PANEL: u32 = 0x001D1D22;
 pub const RGB_ACCENT: u32 = 0x00A78BFA;
 pub const RGB_TEXT: u32 = 0x00F2F2F5;
 pub const RGB_MUTED: u32 = 0x00A0A0AA;
+
+// COLORREF is 0x00BBGGRR. Keep the launch shell warm and light, while the
+// game itself remains entirely owned by CEF.
+pub const fn rgb(red: u32, green: u32, blue: u32) -> u32 {
+    red | (green << 8) | (blue << 16)
+}
+pub const RGB_WARM_BACKGROUND: u32 = rgb(0xF7, 0xF1, 0xE8);
+pub const RGB_WARM_SIDEBAR: u32 = rgb(0xF1, 0xE8, 0xDC);
+pub const RGB_WARM_PANEL: u32 = rgb(0xFF, 0xFC, 0xF7);
+pub const RGB_WARM_CARD: u32 = rgb(0xFF, 0xF8, 0xF0);
+pub const RGB_WARM_ACCENT: u32 = rgb(0xC2, 0x5A, 0x28);
+pub const RGB_WARM_TEXT: u32 = rgb(0x32, 0x2A, 0x26);
+pub const RGB_WARM_MUTED: u32 = rgb(0x7A, 0x6A, 0x60);
+pub const RGB_WARM_BORDER: u32 = rgb(0xE7, 0xD8, 0xC8);
+pub const RGB_WARM_ON_ACCENT: u32 = rgb(0xFF, 0xFF, 0xFF);
 
 pub const HTCLIENT: i32 = 1;
 pub const HTCAPTION: i32 = 2;
@@ -462,6 +490,12 @@ extern "system" {
     pub fn Process32FirstW(snapshot: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
     pub fn Process32NextW(snapshot: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
     pub fn GlobalMemoryStatusEx(status: *mut MEMORYSTATUSEX) -> BOOL;
+    pub fn GetSystemTimes(
+        idle_time: *mut FILETIME,
+        kernel_time: *mut FILETIME,
+        user_time: *mut FILETIME,
+    ) -> BOOL;
+    pub fn GetKeyState(key: i32) -> i16;
 
     pub fn RegCreateKeyExW(
         key: HKEY,

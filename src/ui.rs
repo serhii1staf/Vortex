@@ -13,6 +13,11 @@ use crate::process;
 use crate::win32::*;
 
 const TITLE_HEIGHT: i32 = 44;
+const STATS_BAR_HEIGHT: i32 = 78;
+const SIDEBAR_WIDTH: i32 = 292;
+const CARD_HEIGHT: i32 = 104;
+const CARD_GAP: i32 = 12;
+const MAX_VISIBLE_CARDS: usize = 6;
 const TIMER_ID: usize = 1;
 const SETTINGS_BUTTON_CLASS: &str = "VortexSettingsButton";
 const MAIN_CLASS: &str = "VortexMainWindow";
@@ -81,6 +86,31 @@ fn button(parent: HWND, text: &str, id: i32, x: i32, y: i32, width: i32, height:
 
 fn label(parent: HWND, text: &str, x: i32, y: i32, width: i32, height: i32) -> HWND {
     control(parent, "STATIC", text, 0, x, y, width, height, SS_LEFT)
+}
+
+fn fill_rect(dc: HDC, rect: RECT, color: u32) {
+    let brush = unsafe { CreateSolidBrush(color) };
+    if brush.is_null() {
+        return;
+    }
+    unsafe {
+        FillRect(dc, &rect, brush);
+        DeleteObject(brush as HGDIOBJ);
+    }
+}
+
+fn draw_text(dc: HDC, x: i32, y: i32, text: &str, font: HFONT, color: u32, max_width: i32) {
+    // Win32 GDI has no automatic ellipsis for TextOutW. Keep card labels
+    // bounded without clipping other controls or allocating a large surface.
+    let max_chars = (max_width.max(0) as usize / 8).max(1);
+    let shortened: String = text.chars().take(max_chars).collect();
+    let text = wide(&shortened);
+    unsafe {
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, color);
+        SelectObject(dc, font as HGDIOBJ);
+        TextOutW(dc, x, y, text.as_ptr(), text.len() as i32 - 1);
+    }
 }
 
 fn edit(parent: HWND, text: &str, id: i32, x: i32, y: i32, width: i32, height: i32) -> HWND {
@@ -238,10 +268,14 @@ pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow
         fullscreen_button: null_mut(),
         close_button: null_mut(),
         settings_button: null_mut(),
+        library_button: null_mut(),
         launch_url: null_mut(),
         launch_button: null_mut(),
         launch_hint: null_mut(),
         launch_title: null_mut(),
+        paste_button: null_mut(),
+        card_rects: Vec::new(),
+        metrics: UiMetrics::default(),
         font: make_font(16, 400),
         title_font: make_font(18, 700),
         data_dir,
@@ -249,12 +283,12 @@ pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow
         cef_initialized: false,
         active_switches: String::new(),
         closing: false,
+        returning_to_library: false,
         launch_mode: true,
         fullscreen: false,
         saved_rect: RECT::default(),
         last_fullscreen: false,
         last_title: String::new(),
-        overlay: String::new(),
         last_update: Instant::now(),
         quit_code: 0,
     });
@@ -341,6 +375,18 @@ fn data_directory() -> PathBuf {
     base.join("Vortex")
 }
 
+#[derive(Default)]
+struct UiMetrics {
+    fps: i32,
+    frame_time_ms: f64,
+    input_latency_ms: f64,
+    cpu_percent: Option<f32>,
+    gpu_percent: Option<f32>,
+    ram_percent: Option<f32>,
+    memory_mb: u64,
+    process_count: usize,
+}
+
 struct App {
     api: CefApi,
     store: ProfileStore,
@@ -351,10 +397,14 @@ struct App {
     fullscreen_button: HWND,
     close_button: HWND,
     settings_button: HWND,
+    library_button: HWND,
     launch_url: HWND,
     launch_button: HWND,
     launch_hint: HWND,
     launch_title: HWND,
+    paste_button: HWND,
+    card_rects: Vec<(String, String, RECT)>,
+    metrics: UiMetrics,
     font: HFONT,
     title_font: HFONT,
     data_dir: PathBuf,
@@ -362,12 +412,12 @@ struct App {
     cef_initialized: bool,
     active_switches: String,
     closing: bool,
+    returning_to_library: bool,
     launch_mode: bool,
     fullscreen: bool,
     saved_rect: RECT,
     last_fullscreen: bool,
     last_title: String,
-    overlay: String,
     last_update: Instant,
     quit_code: i32,
 }
@@ -378,6 +428,8 @@ impl App {
         self.min_button = button(self.hwnd, "—", IDMinimum, w - 156, 8, 36, 28);
         self.fullscreen_button = button(self.hwnd, "□", IDFullscreen, w - 112, 8, 36, 28);
         self.close_button = button(self.hwnd, "×", IDClose, w - 68, 8, 36, 28);
+        self.library_button = button(self.hwnd, "Library", IDLibrary, w - 300, 8, 132, 28);
+        hide(self.library_button);
         let class = wide(SETTINGS_BUTTON_CLASS);
         self.settings_button = unsafe {
             CreateWindowExW(
@@ -395,19 +447,23 @@ impl App {
                 null_mut(),
             )
         };
-        self.launch_title = label(self.hwnd, "VORTEX  /  GAME RUNTIME", 240, 220, 700, 28);
+        self.launch_title = label(self.hwnd, "YOUR GAMES, NATIVE.", 330, 154, 700, 28);
         self.launch_hint = label(
             self.hwnd,
-            "Paste an HTTP(S) game link. No browser tabs or address bar in game mode.",
-            240,
-            258,
-            800,
+            "Paste an HTTP(S) link. Vortex saves a card and opens it without browser tabs.",
+            330,
+            192,
+            850,
             24,
         );
-        self.launch_url = edit(self.hwnd, "", IDEditUrl, 240, 306, 760, 38);
-        self.launch_button = button(self.hwnd, "Launch game", IDLaunch, 1014, 306, 150, 38);
+        self.launch_url = edit(self.hwnd, "", IDEditUrl, 330, 244, 660, 40);
+        self.paste_button = button(self.hwnd, "Paste link", IDPaste, 1000, 244, 110, 40);
+        self.launch_button = button(self.hwnd, "Open game", IDLaunch, 1120, 244, 130, 40);
         set_font(self.launch_title, self.title_font);
         set_font(self.launch_hint, self.font);
+        set_font(self.library_button, self.font);
+        set_font(self.launch_url, self.font);
+        set_font(self.paste_button, self.font);
         set_font(self.launch_button, self.font);
         self.layout();
     }
@@ -419,29 +475,75 @@ impl App {
         }
         let w = rect.right - rect.left;
         let h = rect.bottom - rect.top;
+        let content_x = SIDEBAR_WIDTH + 28;
+        let content_width = (w - content_x - 28).max(360);
+        let controls_width = content_width.min(920);
+        let start_x = content_x + (content_width - controls_width) / 2;
+        let input_width = (controls_width - 250).max(180);
+
+        self.card_rects.clear();
+        if self.launch_mode {
+            let cards: Vec<(String, String)> = self
+                .store
+                .profiles()
+                .values()
+                .filter(|profile| !profile.url.is_empty())
+                .map(|profile| (profile.name.clone(), profile.url.clone()))
+                .collect();
+            for (index, (name, url)) in cards.iter().enumerate().take(MAX_VISIBLE_CARDS) {
+                let top = 112 + index as i32 * (CARD_HEIGHT + CARD_GAP);
+                self.card_rects.push((
+                    name.clone(),
+                    url.clone(),
+                    RECT {
+                        left: 18,
+                        top,
+                        right: SIDEBAR_WIDTH - 18,
+                        bottom: top + CARD_HEIGHT,
+                    },
+                ));
+            }
+        }
+
         unsafe {
             MoveWindow(self.min_button, w - 156, 8, 36, 28, TRUE);
             MoveWindow(self.fullscreen_button, w - 112, 8, 36, 28, TRUE);
             MoveWindow(self.close_button, w - 68, 8, 36, 28, TRUE);
-            MoveWindow(self.settings_button, 18, h - 66, 48, 48, TRUE);
+            MoveWindow(self.library_button, w - 300, 8, 132, 28, TRUE);
+            MoveWindow(self.settings_button, 18, h - 62, 48, 48, TRUE);
             if self.launch_mode {
-                MoveWindow(self.launch_title, (w - 920) / 2, 220, 700, 28, TRUE);
-                MoveWindow(self.launch_hint, (w - 800) / 2, 258, 800, 24, TRUE);
-                MoveWindow(self.launch_url, (w - 920) / 2, 306, 760, 38, TRUE);
-                MoveWindow(self.launch_button, (w - 920) / 2 + 774, 306, 146, 38, TRUE);
+                MoveWindow(self.launch_title, start_x, 154, controls_width, 28, TRUE);
+                MoveWindow(self.launch_hint, start_x, 192, controls_width, 24, TRUE);
+                MoveWindow(self.launch_url, start_x, 244, input_width, 40, TRUE);
+                MoveWindow(self.paste_button, start_x + input_width + 10, 244, 110, 40, TRUE);
+                MoveWindow(self.launch_button, start_x + input_width + 130, 244, 110, 40, TRUE);
             }
             if self.browser_hwnd.is_null() {
                 self.browser_hwnd = self.api.browser_hwnd();
             }
             if !self.browser_hwnd.is_null() && self.api.stats().browser_ready != 0 {
-                MoveWindow(self.browser_hwnd, 0, TITLE_HEIGHT, w, (h - TITLE_HEIGHT).max(1), TRUE);
+                MoveWindow(
+                    self.browser_hwnd,
+                    0,
+                    TITLE_HEIGHT,
+                    w,
+                    (h - TITLE_HEIGHT - STATS_BAR_HEIGHT).max(1),
+                    TRUE,
+                );
             }
         }
     }
 
     fn show_launch(&mut self) {
         self.launch_mode = true;
-        for hwnd in [self.launch_title, self.launch_hint, self.launch_url, self.launch_button] {
+        hide(self.library_button);
+        for hwnd in [
+            self.launch_title,
+            self.launch_hint,
+            self.launch_url,
+            self.paste_button,
+            self.launch_button,
+        ] {
             show(hwnd);
         }
         unsafe {
@@ -452,9 +554,63 @@ impl App {
 
     fn hide_launch(&mut self) {
         self.launch_mode = false;
-        for hwnd in [self.launch_title, self.launch_hint, self.launch_url, self.launch_button] {
+        self.returning_to_library = false;
+        show(self.library_button);
+        self.card_rects.clear();
+        for hwnd in [
+            self.launch_title,
+            self.launch_hint,
+            self.launch_url,
+            self.paste_button,
+            self.launch_button,
+        ] {
             hide(hwnd);
         }
+    }
+
+    fn paste_url(&mut self) {
+        if !self.launch_mode {
+            return;
+        }
+        unsafe {
+            SendMessageW(self.launch_url, WM_PASTE, 0, 0);
+            SetFocus(self.launch_url);
+        }
+        let url = window_text(self.launch_url);
+        if !url.trim().is_empty() {
+            self.add_url(&url);
+        }
+    }
+
+    fn add_url(&mut self, url: &str) {
+        let normalized = match normalize_url(url) {
+            Ok(url) => url,
+            Err(error) => {
+                message_box(self.hwnd, &error, "Vortex", MB_ICONWARNING);
+                return;
+            }
+        };
+        if let Err(error) = self.store.profile_for_url(&normalized) {
+            message_box(self.hwnd, &error, "Vortex profiles", MB_ICONERROR);
+            return;
+        }
+        set_window_text(
+            self.launch_hint,
+            "Card saved locally. Click Open game when you are ready.",
+        );
+        self.layout();
+        unsafe {
+            InvalidateRect(self.hwnd, null(), FALSE);
+        }
+    }
+
+    fn card_at(&self, x: i32, y: i32) -> Option<String> {
+        self.card_rects
+            .iter()
+            .find(|(_, _, rect)| {
+                x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+            })
+            .map(|(_, url, _)| url.clone())
     }
 
     fn ensure_cef_initialized(&mut self) -> Result<(), String> {
@@ -532,6 +688,32 @@ impl App {
         self.layout();
     }
 
+    fn show_library(&mut self) {
+        if self.launch_mode || self.returning_to_library || self.closing {
+            return;
+        }
+        self.returning_to_library = true;
+        if self.api.stats().browser_ready != 0 {
+            // Force-close only this CEF browser; the CEF process and saved
+            // profiles stay alive so another card can be opened immediately.
+            self.api.close_browser(true);
+        } else {
+            self.finish_library();
+        }
+    }
+
+    fn finish_library(&mut self) {
+        self.returning_to_library = false;
+        if !self.browser_hwnd.is_null() {
+            unsafe {
+                ShowWindow(self.browser_hwnd, SW_HIDE);
+            }
+        }
+        self.browser_hwnd = null_mut();
+        self.last_title.clear();
+        self.show_launch();
+    }
+
     fn request_close(&mut self) {
         if self.closing {
             return;
@@ -604,6 +786,10 @@ impl App {
                 }
             }
         }
+        if self.returning_to_library && !self.closing && stats.browser_ready == 0 {
+            self.finish_library();
+            return;
+        }
         if self.closing && stats.browser_ready == 0 {
             unsafe {
                 DestroyWindow(self.hwnd);
@@ -612,18 +798,19 @@ impl App {
         }
         if self.last_update.elapsed() >= Duration::from_millis(500) {
             self.last_update = Instant::now();
-            let memory = process::process_memory_mb();
-            self.overlay = if self.profile.monitor && stats.browser_ready != 0 {
-                format!(
-                    "{} FPS  |  {:.2} ms  |  input {:.2} ms  |  {} MB  |  {} processes",
-                    stats.fps,
-                    stats.frame_time_us as f64 / 1000.0,
-                    stats.input_latency_us as f64 / 1000.0,
-                    memory,
-                    process::process_count()
-                )
-            } else {
-                format!("Vortex  |  {} MB", memory)
+            self.metrics = UiMetrics {
+                fps: if self.profile.monitor && stats.browser_ready != 0 {
+                    stats.fps
+                } else {
+                    0
+                },
+                frame_time_ms: stats.frame_time_us as f64 / 1000.0,
+                input_latency_ms: stats.input_latency_us as f64 / 1000.0,
+                cpu_percent: process::cpu_usage_percent(),
+                gpu_percent: process::gpu_utilization_percent(),
+                ram_percent: process::memory_load_percent(),
+                memory_mb: process::process_memory_mb(),
+                process_count: process::process_count(),
             };
             unsafe {
                 InvalidateRect(self.hwnd, null(), FALSE);
@@ -640,28 +827,163 @@ impl App {
         let mut rect: RECT = unsafe { zeroed() };
         unsafe {
             GetClientRect(self.hwnd, &mut rect);
-            let brush = CreateSolidBrush(RGB_DARK);
-            FillRect(dc, &rect, brush);
-            DeleteObject(brush);
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB_TEXT);
-            let title = wide("Vortex");
-            SelectObject(dc, self.title_font as HGDIOBJ);
-            TextOutW(dc, 20, 10, title.as_ptr(), 6);
-            SetTextColor(dc, RGB_MUTED);
-            SelectObject(dc, self.font as HGDIOBJ);
-            if self.launch_mode {
-                let hint = wide("NATIVE CEF RUNTIME  /  LOCAL PROFILES  /  SANDBOXED");
-                TextOutW(dc, 240, 176, hint.as_ptr(), hint.len() as i32 - 1);
-            } else if !self.overlay.is_empty() {
-                let overlay = wide(&self.overlay);
-                let mut overlay_rect = RECT { left: 0, top: 0, right: rect.right, bottom: TITLE_HEIGHT };
-                let brush = CreateSolidBrush(RGB_PANEL);
-                FillRect(dc, &overlay_rect, brush);
-                DeleteObject(brush);
-                SetTextColor(dc, RGB_TEXT);
-                TextOutW(dc, rect.right - overlay.len() as i32 * 7 - 24, 12, overlay.as_ptr(), overlay.len() as i32 - 1);
+        }
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        fill_rect(dc, rect, RGB_WARM_BACKGROUND);
+        fill_rect(
+            dc,
+            RECT { left: 0, top: 0, right: w, bottom: TITLE_HEIGHT },
+            RGB_WARM_PANEL,
+        );
+        fill_rect(
+            dc,
+            RECT { left: 0, top: TITLE_HEIGHT, right: w, bottom: TITLE_HEIGHT + 1 },
+            RGB_WARM_BORDER,
+        );
+        draw_text(dc, 20, 10, "Vortex", self.title_font, RGB_WARM_TEXT, 150);
+        draw_text(
+            dc,
+            112,
+            14,
+            "NATIVE GAME LIBRARY",
+            self.font,
+            RGB_WARM_MUTED,
+            260,
+        );
+
+        if self.launch_mode {
+            fill_rect(
+                dc,
+                RECT {
+                    left: 0,
+                    top: TITLE_HEIGHT,
+                    right: SIDEBAR_WIDTH,
+                    bottom: (h - STATS_BAR_HEIGHT).max(TITLE_HEIGHT),
+                },
+                RGB_WARM_SIDEBAR,
+            );
+            draw_text(dc, 24, 68, "YOUR GAMES", self.title_font, RGB_WARM_TEXT, 240);
+            draw_text(dc, 24, 94, "Saved locally", self.font, RGB_WARM_MUTED, 240);
+            if self.card_rects.is_empty() {
+                draw_text(
+                    dc,
+                    24,
+                    142,
+                    "No saved games yet",
+                    self.font,
+                    RGB_WARM_TEXT,
+                    240,
+                );
+                draw_text(
+                    dc,
+                    24,
+                    174,
+                    "Paste a link to create",
+                    self.font,
+                    RGB_WARM_MUTED,
+                    240,
+                );
+                draw_text(
+                    dc,
+                    24,
+                    198,
+                    "your first card.",
+                    self.font,
+                    RGB_WARM_MUTED,
+                    240,
+                );
             }
+            for (name, url, card) in &self.card_rects {
+                fill_rect(dc, *card, RGB_WARM_CARD);
+                fill_rect(
+                    dc,
+                    RECT {
+                        left: card.left,
+                        top: card.top,
+                        right: card.left + 5,
+                        bottom: card.bottom,
+                    },
+                    RGB_WARM_ACCENT,
+                );
+                draw_text(dc, card.left + 18, card.top + 15, name, self.title_font, RGB_WARM_TEXT, card.right - card.left - 34);
+                let host = url
+                    .split_once("://")
+                    .map(|(_, rest)| rest)
+                    .unwrap_or(url)
+                    .split(|c| matches!(c, '/' | '?' | '#'))
+                    .next()
+                    .unwrap_or(url);
+                draw_text(dc, card.left + 18, card.top + 49, host, self.font, RGB_WARM_MUTED, card.right - card.left - 34);
+                draw_text(dc, card.left + 18, card.top + 76, "Saved game  ·  Click to open", self.font, RGB_WARM_ACCENT, card.right - card.left - 34);
+            }
+            draw_text(
+                dc,
+                SIDEBAR_WIDTH + 28,
+                104,
+                "NATIVE CEF RUNTIME  /  LOCAL PROFILES  /  SANDBOXED",
+                self.font,
+                RGB_WARM_MUTED,
+                w - SIDEBAR_WIDTH - 56,
+            );
+        }
+
+        // The bottom strip stays outside the CEF child window, so it remains
+        // visible while a game is running and never covers the page content.
+        let bar_top = h - STATS_BAR_HEIGHT;
+        fill_rect(
+            dc,
+            RECT { left: 0, top: bar_top, right: w, bottom: h },
+            RGB_WARM_PANEL,
+        );
+        fill_rect(
+            dc,
+            RECT { left: 0, top: bar_top, right: w, bottom: bar_top + 1 },
+            RGB_WARM_BORDER,
+        );
+        let fps = if self.profile.monitor && !self.launch_mode && self.metrics.fps > 0 {
+            format!("{} FPS", self.metrics.fps)
+        } else {
+            "—".to_string()
+        };
+        let cpu = self
+            .metrics
+            .cpu_percent
+            .map(|value| format!("{value:.0}%"))
+            .unwrap_or_else(|| "—".to_string());
+        let gpu = self
+            .metrics
+            .gpu_percent
+            .map(|value| format!("{value:.0}%"))
+            .unwrap_or_else(|| {
+                if self.metrics.frame_time_ms > 0.0 {
+                    format!("{:.1} ms", self.metrics.frame_time_ms)
+                } else {
+                    "—".to_string()
+                }
+            });
+        let ram = self
+            .metrics
+            .ram_percent
+            .map(|value| format!("{value:.0}%  ·  {} MB", self.metrics.memory_mb))
+            .unwrap_or_else(|| format!("—  ·  {} MB", self.metrics.memory_mb));
+        let values = [fps, cpu, gpu, ram];
+        let labels = ["FPS", "CPU", "GPU FRAME", "RAM"];
+        let first_x = 90;
+        let column_width = ((w - first_x - 18) / 4).max(1);
+        for (index, (label, value)) in labels.iter().zip(values.iter()).enumerate() {
+            let x = first_x + index as i32 * column_width;
+            if index > 0 {
+                fill_rect(
+                    dc,
+                    RECT { left: x - 12, top: bar_top + 14, right: x - 11, bottom: h - 14 },
+                    RGB_WARM_BORDER,
+                );
+            }
+            draw_text(dc, x, bar_top + 12, label, self.font, RGB_WARM_MUTED, column_width - 20);
+            draw_text(dc, x, bar_top + 39, value, self.title_font, RGB_WARM_TEXT, column_width - 20);
+        }
+        unsafe {
             EndPaint(self.hwnd, &paint);
         }
     }
@@ -736,6 +1058,10 @@ impl App {
         }
         let switches = profile.to_switches().join("\n");
         self.profile = (*profile).clone();
+        self.layout();
+        unsafe {
+            InvalidateRect(self.hwnd, null(), FALSE);
+        }
         if self.cef_initialized && switches != self.active_switches {
             message_box(
                 self.hwnd,
@@ -763,7 +1089,7 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
     let app = &mut *APP_STATE;
     match message {
         WM_CLOSE => {
-            if app.closing {
+            if app.returning_to_library || app.closing {
                 // CEF sends this notification during its close handshake.
                 app.api.try_close_browser();
             } else {
@@ -790,6 +1116,61 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
             }
             0
         }
+        WM_LBUTTONDOWN => {
+            if app.launch_mode {
+                let x = (lparam as u32 & 0xffff) as u16 as i16 as i32;
+                let y = ((lparam as u32 >> 16) & 0xffff) as u16 as i16 as i32;
+                if let Some(url) = app.card_at(x, y) {
+                    app.launch(&url);
+                }
+            }
+            0
+        }
+        WM_KEYDOWN => {
+            let control = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
+            match wparam {
+                VK_F11 => {
+                    app.toggle_fullscreen();
+                    0
+                }
+                VK_ESCAPE => {
+                    if app.fullscreen {
+                        app.toggle_fullscreen();
+                    } else {
+                        app.request_close();
+                    }
+                    0
+                }
+                _ if control && wparam == b'O' as usize => {
+                    app.open_settings();
+                    0
+                }
+                _ if control && wparam == b'V' as usize => {
+                    app.paste_url();
+                    0
+                }
+                _ if control && wparam == b'L' as usize => {
+                    if app.launch_mode {
+                        unsafe {
+                            SetFocus(app.launch_url);
+                        }
+                    }
+                    0
+                }
+                _ if control && wparam == b'B' as usize => {
+                    app.show_library();
+                    0
+                }
+                _ if control && wparam == VK_RETURN => {
+                    if app.launch_mode {
+                        let url = window_text(app.launch_url);
+                        app.launch(&url);
+                    }
+                    0
+                }
+                _ => DefWindowProcW(hwnd, message, wparam, lparam),
+            }
+        }
         WM_NCHITTEST => app.hit_test(lparam) as LRESULT,
         WM_SYSCOMMAND => {
             match wparam & 0xfff0 {
@@ -813,6 +1194,8 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
                     }
                     IDFullscreen => app.toggle_fullscreen(),
                     IDSettings => app.open_settings(),
+                    IDLibrary => app.show_library(),
+                    IDPaste => app.paste_url(),
                     IDLaunch => {
                         let url = window_text(app.launch_url);
                         app.launch(&url);
@@ -851,13 +1234,13 @@ unsafe extern "system" fn settings_button_wnd_proc(hwnd: HWND, message: UINT, wp
             let mut paint: PAINTSTRUCT = zeroed();
             let dc = BeginPaint(hwnd, &mut paint);
             if !dc.is_null() {
-                let brush = CreateSolidBrush(RGB_ACCENT);
+                let brush = CreateSolidBrush(RGB_WARM_ACCENT);
                 let old_brush = SelectObject(dc, brush as HGDIOBJ);
                 Ellipse(dc, 2, 2, 46, 46);
                 SelectObject(dc, old_brush);
                 DeleteObject(brush);
                 SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, RGB_DARK);
+                SetTextColor(dc, RGB_WARM_ON_ACCENT);
                 let text = wide("V");
                 TextOutW(dc, 20, 13, text.as_ptr(), 1);
                 EndPaint(hwnd, &paint);
@@ -948,7 +1331,7 @@ impl SettingsDialog {
                 160,
                 80,
                 660,
-                760,
+                820,
                 null_mut(),
                 null_mut(),
                 instance(),
@@ -1048,13 +1431,22 @@ impl SettingsDialog {
         button(self.hwnd, "Cancel", IDCancel, 476, 646, 134, 34);
         let note = label(
             self.hwnd,
-            "Graphics flags require restart. FPS is limited by the game, GPU and display; no frame generation is simulated.",
+            "Graphics flags require restart. GPU FRAME is rAF frame time, not adapter utilization.",
             24,
             700,
             600,
             22,
         );
+        let hotkeys = label(
+            self.hwnd,
+            "Ctrl+O settings · Ctrl+V paste · Ctrl+B library · Ctrl+Enter open · F11 fullscreen · Esc close",
+            24,
+            728,
+            600,
+            22,
+        );
         set_font(note, make_font(13, 400));
+        set_font(hotkeys, make_font(13, 400));
     }
 
     fn populate(&mut self) {

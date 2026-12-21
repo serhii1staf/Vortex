@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 use std::mem::{size_of, zeroed};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 use crate::model::{GpuPreference, ProcessPriority};
 use crate::win32::*;
 
@@ -110,6 +112,81 @@ pub fn total_ram_mb() -> u64 {
         return 0;
     }
     status.ullTotalPhys / (1024 * 1024)
+}
+
+/// Windows' system-wide memory load, not just Vortex's working set.
+pub fn memory_load_percent() -> Option<f32> {
+    let mut status: MEMORYSTATUSEX = unsafe { zeroed() };
+    status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == FALSE {
+        None
+    } else {
+        Some(status.dwMemoryLoad as f32)
+    }
+}
+
+struct CpuSample {
+    idle: u64,
+    kernel: u64,
+    user: u64,
+    sampled_at: Instant,
+}
+
+fn filetime_value(value: FILETIME) -> u64 {
+    ((value.dwHighDateTime as u64) << 32) | value.dwLowDateTime as u64
+}
+
+fn read_cpu_times() -> Option<(u64, u64, u64)> {
+    let mut idle: FILETIME = unsafe { zeroed() };
+    let mut kernel: FILETIME = unsafe { zeroed() };
+    let mut user: FILETIME = unsafe { zeroed() };
+    if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == FALSE {
+        return None;
+    }
+    Some((
+        filetime_value(idle),
+        filetime_value(kernel),
+        filetime_value(user),
+    ))
+}
+
+/// System CPU utilization between two timer samples. The first call only
+/// establishes a baseline and returns None rather than inventing a value.
+pub fn cpu_usage_percent() -> Option<f32> {
+    let (idle, kernel, user) = read_cpu_times()?;
+    static STATE: OnceLock<Mutex<CpuSample>> = OnceLock::new();
+    let state = STATE.get_or_init(|| {
+        Mutex::new(CpuSample {
+            idle,
+            kernel,
+            user,
+            sampled_at: Instant::now(),
+        })
+    });
+    let mut state = state.lock().ok()?;
+    let now = Instant::now();
+    let idle_delta = idle.saturating_sub(state.idle);
+    let kernel_delta = kernel.saturating_sub(state.kernel);
+    let user_delta = user.saturating_sub(state.user);
+    let total_delta = kernel_delta.saturating_add(user_delta);
+    let elapsed = now.duration_since(state.sampled_at);
+    state.idle = idle;
+    state.kernel = kernel;
+    state.user = user;
+    state.sampled_at = now;
+    if total_delta == 0 || elapsed.is_zero() {
+        return None;
+    }
+    let usage = 100.0
+        * (1.0 - idle_delta as f64 / total_delta as f64)
+            .clamp(0.0, 1.0);
+    Some(usage as f32)
+}
+
+/// CEF exposes page frame timing, but not adapter utilization. Keep this
+/// explicit instead of presenting a guessed GPU percentage to the user.
+pub fn gpu_utilization_percent() -> Option<f32> {
+    None
 }
 
 pub fn available_parallelism() -> usize {
