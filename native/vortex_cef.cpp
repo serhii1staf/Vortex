@@ -289,16 +289,14 @@ int32_t VORTEX_CEF_CALL vortex_cef_initialize(
   settings.multi_threaded_message_loop = 1;
   settings.windowless_rendering_enabled = 0;
   settings.external_message_pump = 0;
-  settings.chrome_runtime = 0;
   settings.persist_session_cookies = 0;
-  settings.persist_user_preferences = 1;
   settings.log_severity = LOGSEVERITY_DISABLE;
-  settings.user_agent_product = "Vortex";
-  settings.locale = "en-US";
-  settings.accept_language_list = "en-US,en;q=0.9";
-  if (cache_path) settings.cache_path = cache_path;
-  if (root_cache_path) settings.root_cache_path = root_cache_path;
-  if (log_file) settings.log_file = log_file;
+  CefString(&settings.user_agent_product) = "Vortex";
+  CefString(&settings.locale) = "en-US";
+  CefString(&settings.accept_language_list) = "en-US,en;q=0.9";
+  if (cache_path) CefString(&settings.cache_path) = cache_path;
+  if (root_cache_path) CefString(&settings.root_cache_path) = root_cache_path;
+  if (log_file) CefString(&settings.log_file) = log_file;
 
 #if !defined(CEF_USE_BOOTSTRAP)
   if (!allow_no_sandbox) {
