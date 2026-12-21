@@ -335,7 +335,9 @@ pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow
 fn data_directory() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        .unwrap_or_else(|_| {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        });
     base.join("Vortex")
 }
 

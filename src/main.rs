@@ -68,10 +68,14 @@ fn windows_main() -> i32 {
         return 1;
     }
 
-    let data_dir = std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-        .join("Vortex");
+    let data_dir = {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+            });
+        base.join("Vortex")
+    };
     let store = match ProfileStore::load(data_dir.join("profiles.conf")) {
         Ok(store) => store,
         Err(error) => {

@@ -19,11 +19,14 @@ ADD_LOGICAL_TARGET("libcef_lib" "${CEF_LIB_DEBUG}" "${CEF_LIB_RELEASE}")
 
 add_library(vortex_cef SHARED vortex_cef.cpp)
 add_dependencies(vortex_cef libcef_dll_wrapper)
+# Use CEF's own Windows defines, include path and linker flags. In particular,
+# the Windows CEF variables do not add CEF_USE_SANDBOX automatically.
+SET_COMMON_TARGET_PROPERTIES(vortex_cef)
 target_include_directories(vortex_cef PRIVATE "${CEF_ROOT}")
 target_compile_features(vortex_cef PRIVATE cxx_std_17)
-target_compile_definitions(vortex_cef PRIVATE ${CEF_COMPILER_DEFINES})
-target_compile_options(vortex_cef PRIVATE ${CEF_COMPILER_FLAGS})
-target_compile_options(vortex_cef PRIVATE ${CEF_CXX_COMPILER_FLAGS})
+if(USE_SANDBOX)
+  target_compile_definitions(vortex_cef PRIVATE CEF_USE_SANDBOX)
+endif()
 target_link_libraries(vortex_cef PRIVATE libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS})
 if(USE_SANDBOX)
   ADD_LOGICAL_TARGET("cef_sandbox_lib" "${CEF_SANDBOX_LIB_DEBUG}" "${CEF_SANDBOX_LIB_RELEASE}")
