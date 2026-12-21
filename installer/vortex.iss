@@ -35,4 +35,4 @@ Name: "{group}\Vortex"; Filename: "{app}\Vortex.exe"
 Name: "{autodesktop}\Vortex"; Filename: "{app}\Vortex.exe"; Tasks: desktopicon
 
 [Run]
-Name: "Open Vortex"; Filename: "{app}\Vortex.exe"; Description: "Launch Vortex"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Vortex.exe"; Description: "Launch Vortex"; Flags: nowait postinstall skipifsilent
