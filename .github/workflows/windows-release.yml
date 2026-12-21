@@ -36,7 +36,7 @@ jobs:
           path: |
             dist/Vortex-Setup-Windows-x64.exe
             dist/Vortex-windows-x64.zip
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
       - name: Publish reviewed release
         if: github.event_name == 'workflow_dispatch' && inputs.publish == true

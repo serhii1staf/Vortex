@@ -1,11 +1,17 @@
 [CmdletBinding()]
 param(
-    [string]$Destination = (Join-Path $PSScriptRoot '..\build\cef')
+    [string]$Destination = ''
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'cef.env')
-
+if ([string]::IsNullOrWhiteSpace($Destination)) {
+    $Destination = Join-Path $PSScriptRoot '..\build\cef'
+}
+if ([string]::IsNullOrWhiteSpace($CEF_VERSION) -or [string]::IsNullOrWhiteSpace($CEF_ARCHIVE)) {
+    throw 'CEF configuration was not loaded correctly'
+}
+Write-Host "Preparing CEF in $Destination"
 $Destination = [System.IO.Path]::GetFullPath($Destination)
 $ReleaseDll = Join-Path $Destination 'Release\libcef.dll'
 if (Test-Path $ReleaseDll) {

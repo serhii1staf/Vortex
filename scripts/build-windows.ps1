@@ -11,7 +11,7 @@ $Dist = Join-Path $Root 'dist\Vortex'
 $NativeBuild = Join-Path $Build 'native'
 $Cef = Join-Path $Build 'cef'
 
-& pwsh -NoLogo -NoProfile -File (Join-Path $PSScriptRoot 'prepare-cef.ps1') -Destination $Cef
+& (Join-Path $PSScriptRoot 'prepare-cef.ps1') -Destination $Cef
 if ($LASTEXITCODE -ne 0) { throw 'CEF preparation failed' }
 
 Write-Host 'Configuring the native CEF adapter...'
