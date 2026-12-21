@@ -143,6 +143,7 @@ pub const MAX_PATH: usize = 260;
 
 pub const WS_OVERLAPPED: DWORD = 0x00000000;
 pub const WS_POPUP: DWORD = 0x80000000;
+pub const WS_EX_APPWINDOW: DWORD = 0x00040000;
 pub const WS_CHILD: DWORD = 0x40000000;
 pub const WS_VISIBLE: DWORD = 0x10000000;
 pub const WS_DISABLED: DWORD = 0x08000000;
@@ -414,6 +415,11 @@ pub const CS_DBLCLKS: UINT = 0x0008;
 
 pub const DM_GETDEFPROCPROC: UINT = 0x0400;
 
+#[link(name = "uxtheme")]
+extern "system" {
+    pub fn SetWindowTheme(hwnd: HWND, app_name: *const u16, id_list: *const u16) -> i32;
+}
+
 extern "system" {
     pub fn GetLastError() -> DWORD;
     pub fn GetModuleHandleW(name: *const u16) -> HMODULE;
@@ -511,6 +517,7 @@ extern "system" {
     pub fn FillRect(dc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
     pub fn TextOutW(dc: HDC, x: i32, y: i32, text: *const u16, count: i32) -> BOOL;
     pub fn SetBkMode(dc: HDC, mode: i32) -> i32;
+    pub fn SetBkColor(dc: HDC, color: u32) -> u32;
     pub fn SetTextColor(dc: HDC, color: u32) -> u32;
     pub fn CreateSolidBrush(color: u32) -> HBRUSH;
     pub fn GetStockObject(object: i32) -> HGDIOBJ;

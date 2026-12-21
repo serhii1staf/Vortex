@@ -96,7 +96,7 @@ fn control(
 ) -> HWND {
     let class = wide(class);
     let text = wide(text);
-    unsafe {
+    let hwnd = unsafe {
         CreateWindowExW(
             0,
             class.as_ptr(),
@@ -111,7 +111,16 @@ fn control(
             instance(),
             null_mut(),
         )
+    };
+    if !hwnd.is_null() {
+        let empty = wide("");
+        unsafe {
+            // Disable the OS theme on native controls so their fills and text
+            // follow the active Vortex palette instead of default white.
+            SetWindowTheme(hwnd, empty.as_ptr(), empty.as_ptr());
+        }
     }
+    hwnd
 }
 
 fn button(parent: HWND, text: &str, id: i32, x: i32, y: i32, width: i32, height: i32) -> HWND {
@@ -438,10 +447,16 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
     // creation Windows can send WM_SIZE/WM_PAINT before any controls exist.
     let hwnd = unsafe {
         CreateWindowExW(
-            0,
+            WS_EX_APPWINDOW,
             class.as_ptr(),
             title.as_ptr(),
-            WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            WS_POPUP
+                | WS_THICKFRAME
+                | WS_MINIMIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_SYSMENU
+                | WS_CLIPCHILDREN
+                | WS_CLIPSIBLINGS,
             100,
             100,
             1280,
@@ -589,6 +604,54 @@ fn palette(theme: UiTheme) -> Palette {
             muted: RGB_GREEN_BLUE_MUTED,
             border: RGB_GREEN_BLUE_BORDER,
             on_accent: rgb(0xFF, 0xFF, 0xFF),
+        },
+        UiTheme::Midnight => Palette {
+            background: rgb(0x0D, 0x12, 0x20),
+            sidebar: rgb(0x13, 0x1C, 0x2D),
+            panel: rgb(0x18, 0x23, 0x38),
+            card: rgb(0x20, 0x2E, 0x45),
+            accent: rgb(0x55, 0xB7, 0xFF),
+            secondary: rgb(0x7B, 0x83, 0xFF),
+            text: rgb(0xEA, 0xF2, 0xFF),
+            muted: rgb(0x9E, 0xAE, 0xC7),
+            border: rgb(0x2D, 0x3C, 0x56),
+            on_accent: rgb(0x08, 0x18, 0x2A),
+        },
+        UiTheme::Violet => Palette {
+            background: rgb(0x1B, 0x12, 0x26),
+            sidebar: rgb(0x25, 0x18, 0x32),
+            panel: rgb(0x2B, 0x1D, 0x38),
+            card: rgb(0x36, 0x24, 0x48),
+            accent: rgb(0xC0, 0x84, 0xFC),
+            secondary: rgb(0xF4, 0x72, 0xB6),
+            text: rgb(0xFB, 0xF5, 0xFF),
+            muted: rgb(0xC0, 0xAE, 0xCF),
+            border: rgb(0x49, 0x34, 0x5D),
+            on_accent: rgb(0x25, 0x13, 0x38),
+        },
+        UiTheme::Forest => Palette {
+            background: rgb(0x10, 0x1B, 0x19),
+            sidebar: rgb(0x16, 0x28, 0x22),
+            panel: rgb(0x1D, 0x33, 0x2B),
+            card: rgb(0x25, 0x42, 0x35),
+            accent: rgb(0x54, 0xD1, 0x9A),
+            secondary: rgb(0x9E, 0xCF, 0x61),
+            text: rgb(0xE8, 0xF6, 0xEF),
+            muted: rgb(0xA7, 0xC5, 0xB4),
+            border: rgb(0x31, 0x53, 0x43),
+            on_accent: rgb(0x10, 0x2A, 0x1E),
+        },
+        UiTheme::Crimson => Palette {
+            background: rgb(0x21, 0x14, 0x18),
+            sidebar: rgb(0x2E, 0x1A, 0x20),
+            panel: rgb(0x38, 0x21, 0x26),
+            card: rgb(0x46, 0x2A, 0x31),
+            accent: rgb(0xFF, 0x75, 0x8F),
+            secondary: rgb(0xFF, 0xA3, 0x6C),
+            text: rgb(0xFF, 0xF0, 0xF2),
+            muted: rgb(0xD0, 0xA8, 0xB0),
+            border: rgb(0x5B, 0x38, 0x41),
+            on_accent: rgb(0x3A, 0x15, 0x20),
         },
     }
 }
@@ -969,7 +1032,12 @@ impl App {
         let switches = profile.to_switches().join("\n");
         self.api
             .initialize(&cache, &root, &log, &switches, self.allow_no_sandbox)
-            .map_err(|error| format!("Не удалось инициализировать CEF: {error}"))?;
+            .map_err(|error| {
+                format!(
+                    "Не удалось инициализировать CEF: {error}\nДиагностика CEF: {}",
+                    log.display()
+                )
+            })?;
         self.active_switches = switches;
         self.cef_initialized = true;
         if let Err(error) = process::set_priority(profile.process_priority) {
@@ -1270,7 +1338,12 @@ impl App {
                 };
                 self.log(&error);
                 set_window_text(self.status_label, &error);
-                message_box(self.hwnd, &error, "Vortex — ошибка загрузки", MB_ICONERROR);
+                // A website's HTTP 404 or network failure is a page-level
+                // problem, not an application-fatal error. Keep the game
+                // window usable and put the full URL in the CEF journal.
+                unsafe {
+                    InvalidateRect(self.hwnd, null(), FALSE);
+                }
             }
         } else if stats.browser_pending != 0 && !self.launch_mode && self.last_load_state != 0 {
             self.last_load_state = 0;
@@ -1695,17 +1768,25 @@ impl App {
 
     fn show_log(&mut self) {
         let mut text = self.api.log();
-        let local = std::fs::read_to_string(self.data_dir.join("vortex-ui.log"))
-            .unwrap_or_default();
-        if !local.is_empty() {
-            if !text.is_empty() {
-                text.push('\n');
+        for (title, path) in [
+            ("Vortex UI", self.data_dir.join("vortex-ui.log")),
+            ("CEF runtime", self.data_dir.join("cef.log")),
+        ] {
+            let local = std::fs::read_to_string(path).unwrap_or_default();
+            if !local.is_empty() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&format!("--- {title} ---\n"));
+                text.push_str(&local);
             }
-            text.push_str("--- Vortex UI ---\n");
-            text.push_str(&local);
         }
         if text.trim().is_empty() {
-            text = "Журнал пока пуст. Ошибки CEF и загрузки появятся здесь.".into();
+            text = format!(
+                "Журнал пока пуст. После ошибки прикрепите файлы:\n{}\\vortex-ui.log\n{}\\cef.log",
+                self.data_dir.display(),
+                self.data_dir.display(),
+            );
         }
         // Keep MessageBox responsive even after a noisy page.
         if text.len() > 12000 {
@@ -1936,21 +2017,14 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
                     0
                 }
                 VK_ESCAPE => {
-                    if app.fullscreen {
-                        app.toggle_fullscreen();
-                        // Esc always returns to a usable native interface,
-                        // including when the user had hidden it beforehand.
-                        if app.ui_hidden {
-                            app.toggle_ui_visibility();
-                        }
-                    } else if app.ui_hidden {
-                        app.toggle_ui_visibility();
-                    } else if app.settings_open {
+                    if app.settings_open {
                         app.close_settings();
+                        0
                     } else {
-                        app.request_close();
+                        // Escape belongs to the game (menus, brightness and
+                        // other in-game controls), never to application exit.
+                        DefWindowProcW(hwnd, message, wparam, lparam)
                     }
-                    0
                 }
                 _ if control && wparam == b'O' as usize => {
                     if app.settings_open { app.close_settings() } else { app.open_settings() }
@@ -1994,7 +2068,15 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
                     ShowWindow(hwnd, SW_SHOWMINIMIZED);
                 }
                 SC_MAXIMIZE => app.set_fullscreen(true, false),
-                SC_RESTORE => app.set_fullscreen(false, false),
+                SC_RESTORE => {
+                    if app.fullscreen {
+                        app.set_fullscreen(false, false);
+                    } else {
+                        ShowWindow(hwnd, SW_RESTORE);
+                        SetForegroundWindow(hwnd);
+                        app.layout();
+                    }
+                }
                 _ => return DefWindowProcW(hwnd, message, wparam, lparam),
             }
             0
@@ -2009,6 +2091,10 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
                     app.layout();
                     unsafe {
                         InvalidateRect(app.hwnd, null(), FALSE);
+                        InvalidateRect(app.settings_hwnd, null(), FALSE);
+                        for control in &app.settings.all {
+                            InvalidateRect(*control, null(), FALSE);
+                        }
                     }
                     return 0;
                 }
@@ -2059,22 +2145,26 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
         WM_CTLCOLORBTN | WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let dc = wparam as HDC;
             let p = palette(app.theme);
-            let (text_color, brush) = match message {
+            let (text_color, background_color, brush) = match message {
                 WM_CTLCOLORBTN => {
                     let button_hwnd = lparam as HWND;
-                    if button_hwnd == app.paste_button || button_hwnd == app.launch_button {
-                        (p.on_accent, app.accent_brush)
+                    if button_hwnd == app.paste_button
+                        || button_hwnd == app.add_button
+                        || button_hwnd == app.launch_button
+                    {
+                        (p.on_accent, p.accent, app.accent_brush)
                     } else {
-                        (p.text, app.panel_brush)
+                        (p.text, p.panel, app.panel_brush)
                     }
                 }
-                WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => (p.text, app.edit_brush),
-                // All native labels now sit on the same opaque panel color.
-                // A hollow brush over a parent gradient produced artifacts.
-                _ => (p.text, app.panel_brush),
+                WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => (p.text, p.card, app.edit_brush),
+                // Match both the returned brush and GDI's text background;
+                // setting only the brush left white rectangles behind labels.
+                _ => (p.text, p.panel, app.panel_brush),
             };
             unsafe {
                 SetBkMode(dc, OPAQUE);
+                SetBkColor(dc, background_color);
                 SetTextColor(dc, text_color);
             }
             brush as LRESULT
@@ -2231,7 +2321,15 @@ impl SettingsControls {
         track!(SettingItem::ThemeLabel, label(parent, "Тема", 348, 196, 300, 20));
         self.theme_combo = track!(SettingItem::ThemeCombo, combo(
             parent, ID_THEME, 348, 218, 300,
-            &["Тёплая / оранжевая", "Зелёный + синий"], 0,
+            &[
+                "Тёплая / оранжевая",
+                "Зелёный + синий",
+                "Ночная / голубая",
+                "Фиолетовая",
+                "Лесная",
+                "Бордовая",
+            ],
+            0,
         ));
 
         self.hardware_check = track!(SettingItem::HardwareCheck, checkbox(parent, "Аппаратное ускорение / WebGL", ID_HARDWARE, 24, 282, 300, true));
@@ -2384,7 +2482,7 @@ impl SettingsControls {
             SendMessageW(self.gpu_combo, CB_SETCURSEL, gpu, 0);
             SendMessageW(self.frame_combo, CB_SETCURSEL, frame, 0);
             SendMessageW(self.priority_combo, CB_SETCURSEL, priority, 0);
-            SendMessageW(self.theme_combo, CB_SETCURSEL, if theme == UiTheme::GreenBlue { 1 } else { 0 }, 0);
+            SendMessageW(self.theme_combo, CB_SETCURSEL, theme.index(), 0);
         }
         set_check(self.vsync_check, profile.vsync);
         set_check(self.low_latency_check, profile.low_latency);
@@ -2400,7 +2498,7 @@ impl SettingsControls {
     }
 
     fn selected_theme(&self) -> UiTheme {
-        if combo_index(self.theme_combo) == 1 { UiTheme::GreenBlue } else { UiTheme::Warm }
+        UiTheme::from_index(combo_index(self.theme_combo))
     }
 
     fn read_profile(&self) -> Result<GameProfile, String> {

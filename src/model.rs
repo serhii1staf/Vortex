@@ -151,22 +151,46 @@ pub enum Preset {
 pub enum UiTheme {
     Warm,
     GreenBlue,
+    Midnight,
+    Violet,
+    Forest,
+    Crimson,
 }
 
 impl UiTheme {
+    pub const ALL: [Self; 6] = [
+        Self::Warm,
+        Self::GreenBlue,
+        Self::Midnight,
+        Self::Violet,
+        Self::Forest,
+        Self::Crimson,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Warm => "warm",
             Self::GreenBlue => "green_blue",
+            Self::Midnight => "midnight",
+            Self::Violet => "violet",
+            Self::Forest => "forest",
+            Self::Crimson => "crimson",
         }
     }
 
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|theme| *theme == self).unwrap_or(0)
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or(Self::Warm)
+    }
+
     pub fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "warm" => Ok(Self::Warm),
-            "green_blue" => Ok(Self::GreenBlue),
-            _ => Err(format!("unknown UI theme: {value}")),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|theme| theme.as_str() == value)
+            .ok_or_else(|| format!("unknown UI theme: {value}"))
     }
 }
 
@@ -828,9 +852,11 @@ mod tests {
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("ui.conf");
-        let preferences = UiPreferences { theme: UiTheme::GreenBlue };
-        preferences.save(&path).unwrap();
-        assert_eq!(UiPreferences::load(&path).unwrap(), preferences);
+        for theme in UiTheme::ALL {
+            let preferences = UiPreferences { theme };
+            preferences.save(&path).unwrap();
+            assert_eq!(UiPreferences::load(&path).unwrap(), preferences);
+        }
         let _ = fs::remove_dir_all(directory);
     }
 
