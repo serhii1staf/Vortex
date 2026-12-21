@@ -1467,7 +1467,7 @@ impl App {
 
     fn register_hotkeys(&mut self) {
         for (id, modifiers, key) in HOTKEYS {
-            if unsafe { RegisterHotKeyW(self.hwnd, *id, *modifiers, *key) } == FALSE {
+            if unsafe { RegisterHotKey(self.hwnd, *id, *modifiers, *key) } == FALSE {
                 self.log(&format!("Не удалось зарегистрировать горячую клавишу {id}: {}", unsafe {
                     GetLastError()
                 }));
@@ -1478,7 +1478,7 @@ impl App {
     fn unregister_hotkeys(&mut self) {
         for (id, _, _) in HOTKEYS {
             unsafe {
-                UnregisterHotKeyW(self.hwnd, *id);
+                UnregisterHotKey(self.hwnd, *id);
             }
         }
     }

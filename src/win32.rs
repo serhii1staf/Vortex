@@ -455,8 +455,8 @@ extern "system" {
     pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
     pub fn MonitorFromWindow(hwnd: HWND, flags: DWORD) -> HMONITOR;
     pub fn GetMonitorInfoW(monitor: HMONITOR, info: *mut MONITORINFO) -> BOOL;
-    pub fn RegisterHotKeyW(hwnd: HWND, id: i32, modifiers: u32, key: u32) -> BOOL;
-    pub fn UnregisterHotKeyW(hwnd: HWND, id: i32) -> BOOL;
+    pub fn RegisterHotKey(hwnd: HWND, id: i32, modifiers: u32, key: u32) -> BOOL;
+    pub fn UnregisterHotKey(hwnd: HWND, id: i32) -> BOOL;
     pub fn IsDialogMessageW(hwnd: HWND, msg: *const MSG) -> BOOL;
     pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, cx: i32, cy: i32, repaint: BOOL) -> BOOL;
     pub fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
