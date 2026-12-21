@@ -48,7 +48,7 @@ $AdapterCandidates = @(
     (Join-Path $NativeBuild 'Release\vortex_cef.dll'),
     (Join-Path $NativeBuild 'bin\vortex_cef.dll')
 )
-$Adapter = $AdapterCandidates | Where-Object { Test-Path $_ } | Select-Object -First
+$Adapter = $AdapterCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $Adapter) { throw 'vortex_cef.dll was not produced by CMake' }
 Copy-Item $Adapter $Dist -Force
 
