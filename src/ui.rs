@@ -626,7 +626,7 @@ impl App {
                 format!("Vortex  |  {} MB", memory)
             };
             unsafe {
-                InvalidateRectW(self.hwnd, null(), FALSE);
+                InvalidateRect(self.hwnd, null(), FALSE);
             }
         }
     }

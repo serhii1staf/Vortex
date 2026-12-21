@@ -407,7 +407,7 @@ extern "system" {
     pub fn SetTimer(hwnd: HWND, id: SIZE_T, elapsed: UINT, callback: TIMERPROC) -> SIZE_T;
     pub fn KillTimer(hwnd: HWND, id: SIZE_T) -> BOOL;
     pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: UINT) -> i32;
-    pub fn InvalidateRectW(hwnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL;
+    pub fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL;
     pub fn SystemParametersInfoW(
         action: UINT,
         param: UINT,
