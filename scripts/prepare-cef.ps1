@@ -38,6 +38,21 @@ if ($ActualHash -ne $CEF_SHA1) {
 Write-Host "Extracting CEF..."
 & tar -xf $Archive -C $Destination
 if ($LASTEXITCODE -ne 0) { throw "tar could not extract the CEF archive" }
-if (-not (Test-Path $ReleaseDll)) { throw "CEF Release/libcef.dll is missing after extraction" }
+
+# Official CEF archives contain a versioned top-level directory. Normalize it
+# to Destination so CMake and the packaging script always use the same root.
+$FoundDll = Get-ChildItem -Path $Destination -Recurse -Filter 'libcef.dll' -File |
+    Where-Object { $_.Directory.Name -eq 'Release' } | Select-Object -First 1
+if (-not $FoundDll) {
+    Get-ChildItem -Path $Destination -Force | Select-Object Name, FullName
+    throw 'CEF Release/libcef.dll is missing after extraction'
+}
+$CefRoot = Split-Path $FoundDll.Directory.FullName -Parent
+if ($CefRoot -ne $Destination) {
+    Get-ChildItem -Path $CefRoot -Force | Move-Item -Destination $Destination -Force
+    Remove-Item -Path $CefRoot -Recurse -Force
+}
+$ReleaseDll = Join-Path $Destination 'Release\libcef.dll'
+if (-not (Test-Path $ReleaseDll)) { throw 'CEF Release/libcef.dll is missing after normalization' }
 Remove-Item $Archive -Force
 Write-Host "CEF is ready at $Destination"
