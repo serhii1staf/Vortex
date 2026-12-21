@@ -36,7 +36,7 @@ if ($ActualHash -ne $CEF_SHA1) {
 }
 
 Write-Host "Extracting CEF (strip the official versioned top-level directory)..."
-& tar -xf $Archive -C $Destination --strip-components=1 -v
+& tar -xf $Archive -C $Destination --strip-components=1
 if ($LASTEXITCODE -ne 0) { throw "tar could not extract the CEF archive" }
 $ReleaseDll = Join-Path $Destination 'Release\libcef.dll'
 if (-not (Test-Path $ReleaseDll)) { throw 'CEF Release/libcef.dll is missing after normalization' }

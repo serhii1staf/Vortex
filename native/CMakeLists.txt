@@ -9,6 +9,11 @@ if(NOT CEF_ROOT)
   message(FATAL_ERROR "Set CEF_ROOT to the CEF windows64 minimal distribution")
 endif()
 get_filename_component(CEF_ROOT "${CEF_ROOT}" ABSOLUTE)
+# Some CEF minimal archives omit the bootstrap directory. Install the
+# version-matched, placeholder-free CMake modules next to the distribution.
+file(MAKE_DIRECTORY "${CEF_ROOT}/cmake")
+file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/cmake/"
+     DESTINATION "${CEF_ROOT}/cmake")
 set(CMAKE_MODULE_PATH "${CMAKE_MODULE_PATH};${CEF_ROOT}/cmake")
 find_package(CEF REQUIRED)
 
