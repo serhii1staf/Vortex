@@ -37,7 +37,7 @@ The script downloads the exact CEF archive, verifies its upstream SHA1, builds
 `vortex_cef.dll`, runs the Rust tests, builds `vortex.exe`, copies the CEF runtime,
 smoke-tests `--help`, creates a ZIP and builds an Inno Setup installer. The CI file
 `.github/workflows/windows-release.yml` performs the same build on
-`windows-2022` and uploads the artifacts.
+`windows-2025` and uploads the artifacts.
 
 To build without the installer:
 
