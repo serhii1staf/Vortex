@@ -53,7 +53,7 @@ jobs:
           Installer='dist/Vortex-Setup-Windows-x64.exe'
           test -s "$Installer"
           if gh release view "$Version" >/dev/null 2>&1; then
-            gh release upload "$Version" "$Installer" --clob
+            gh release upload "$Version" "$Installer" --clobber
           else
             # This step is deliberately manual: a maintainer reviews the Windows
             # build and tests before requesting publication.
