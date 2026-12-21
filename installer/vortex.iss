@@ -15,7 +15,6 @@ OutputBaseFilename=Vortex-Setup-Windows-x64
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=lowest
-PrivilegesRequiredOverride=dialog
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
