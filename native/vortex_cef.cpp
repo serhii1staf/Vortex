@@ -17,6 +17,7 @@
 #include "include/cef_display_handler.h"
 #include "include/cef_life_span_handler.h"
 #include "include/cef_load_handler.h"
+#include "include/cef_keyboard_handler.h"
 
 namespace {
 
@@ -39,6 +40,7 @@ std::atomic<int32_t> g_input_latency_us{0};
 std::atomic<int32_t> g_last_error{0};
 std::atomic<int32_t> g_fullscreen{0};
 std::mutex g_browser_mutex;
+HWND g_main_hwnd = nullptr;
 
 void AppendLog(const std::string& text) {
   // Keep a bounded in-memory ring for the native journal window. CEF's own
@@ -149,15 +151,35 @@ class VortexApp : public CefApp {
 class VortexClient : public CefClient,
                      public CefDisplayHandler,
                      public CefLifeSpanHandler,
-                     public CefLoadHandler {
+                     public CefLoadHandler,
+                     public CefKeyboardHandler {
  public:
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
   CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
+  CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
 
   CefRefPtr<CefBrowser> GetBrowser() {
     std::lock_guard<std::mutex> lock(g_browser_mutex);
     return g_browser;
+  }
+
+  bool OnPreKeyEvent(CefRefPtr<CefBrowser> browser,
+                     const CefKeyEvent& event,
+                     CefEventHandle os_event,
+                     bool* is_keyboard_shortcut) override {
+    (void)browser;
+    (void)os_event;
+    (void)is_keyboard_shortcut;
+    if (event.windows_key_code == VK_F11 &&
+        (event.type == KEYEVENT_RAWKEYDOWN || event.type == KEYEVENT_KEYDOWN)) {
+      // WM_APP + 4 is WM_APP_TOGGLE_FULLSCREEN in the Rust Win32 layer.
+      // Posting keeps the CEF UI thread responsive and avoids re-entering
+      // native window layout from a keyboard callback.
+      if (g_main_hwnd) PostMessageW(g_main_hwnd, 0x8004, 0, 0);
+      return true;
+    }
+    return false;
   }
 
   void OnTitleChange(CefRefPtr<CefBrowser> browser,
@@ -386,6 +408,7 @@ int32_t VORTEX_CEF_CALL vortex_cef_create_browser(void* hwnd,
     SetError("Invalid browser creation arguments");
     return 0;
   }
+  g_main_hwnd = reinterpret_cast<HWND>(hwnd);
   if (!g_client) g_client = new VortexClient;
   g_monitor.store(monitor_enabled != 0);
   {
@@ -454,6 +477,7 @@ void VORTEX_CEF_CALL vortex_cef_shutdown(void) {
   // Clearing them first can leave shutdown callbacks without a valid client.
   CefShutdown();
   g_initialized.store(false);
+  g_main_hwnd = nullptr;
   g_client = nullptr;
   g_app = nullptr;
 }

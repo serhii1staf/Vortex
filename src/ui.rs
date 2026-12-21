@@ -391,6 +391,7 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
         ui_hidden: false,
         fullscreen: false,
         restore_ui_on_fullscreen_exit: false,
+        last_fullscreen_toggle: None,
         saved_rect: RECT::default(),
         saved_style: 0,
         last_cef_fullscreen: false,
@@ -478,6 +479,9 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
     }
     unsafe {
         KillTimer(hwnd, TIMER_ID);
+        // CEF can still deliver parent-window messages during shutdown. Do not
+        // dispatch them into an App whose HWND is already being destroyed.
+        APP_STATE = null_mut();
     }
     app.unregister_hotkeys();
     let stats = app.api.stats();
@@ -496,9 +500,6 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
         }
     }
     app.api.shutdown();
-    unsafe {
-        APP_STATE = null_mut();
-    }
     app.quit_code
 }
 
@@ -596,6 +597,7 @@ struct App {
     ui_hidden: bool,
     fullscreen: bool,
     restore_ui_on_fullscreen_exit: bool,
+    last_fullscreen_toggle: Option<Instant>,
     saved_rect: RECT,
     saved_style: isize,
     last_cef_fullscreen: bool,
@@ -1104,6 +1106,15 @@ impl App {
     }
 
     fn toggle_fullscreen(&mut self) {
+        // F11 can arrive through both RegisterHotKey and CefKeyboardHandler
+        // when the browser owns focus. Do not toggle twice for one press.
+        if self
+            .last_fullscreen_toggle
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(250))
+        {
+            return;
+        }
+        self.last_fullscreen_toggle = Some(Instant::now());
         self.set_fullscreen(!self.fullscreen, false);
     }
 
@@ -1768,13 +1779,9 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
     match message {
         WM_CLOSE => {
             if app.closing {
-                // CEF can send a second close notification to the parent window.
-                // Escalate to a forced browser close instead of recursively
-                // requesting another close or leaving the window trapped.
-                let stats = app.api.stats();
-                if stats.browser_ready != 0 || stats.browser_pending != 0 {
-                    app.api.close_browser(true);
-                }
+                // request_close() has already forced the browser close. A
+                // second notification must not re-enter CloseBrowser from
+                // inside the window procedure; the timer finishes destruction.
             } else if app.returning_to_library {
                 // Closing the browser for the library transition must not be
                 // mistaken for a request to terminate Vortex.
