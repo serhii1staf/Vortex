@@ -4,7 +4,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'cef.env')
+$ConfigPath = Join-Path $PSScriptRoot 'cef.env'
+Write-Host "Loading CEF configuration from $ConfigPath"
+. $ConfigPath
 if ([string]::IsNullOrWhiteSpace($Destination)) {
     $Destination = Join-Path $PSScriptRoot '..\build\cef'
 }
