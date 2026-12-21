@@ -386,6 +386,9 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
         library_button: null_mut(),
         launch_url: null_mut(),
         launch_button: null_mut(),
+        add_button: null_mut(),
+        back_button: null_mut(),
+        forward_button: null_mut(),
         launch_hint: null_mut(),
         launch_title: null_mut(),
         paste_button: null_mut(),
@@ -604,6 +607,9 @@ struct App {
     library_button: HWND,
     launch_url: HWND,
     launch_button: HWND,
+    add_button: HWND,
+    back_button: HWND,
+    forward_button: HWND,
     launch_hint: HWND,
     launch_title: HWND,
     paste_button: HWND,
@@ -652,6 +658,8 @@ impl App {
         self.min_button = button(self.hwnd, "—", IDMinimum, w - 152, 8, 36, 28);
         self.fullscreen_button = button(self.hwnd, "□", IDFullscreen, w - 108, 8, 36, 28);
         self.close_button = button(self.hwnd, "×", IDClose, w - 64, 8, 36, 28);
+        self.back_button = button(self.hwnd, "←", IDBack, w - 566, 8, 36, 28);
+        self.forward_button = button(self.hwnd, "→", IDForward, w - 520, 8, 36, 28);
         self.hide_ui_button = button(self.hwnd, "Скрыть", IDHideUi, w - 252, 8, 88, 28);
         self.library_button = button(self.hwnd, "Библиотека", IDLibrary, w - 394, 8, 132, 28);
         self.settings_button = button(self.hwnd, "⚙", IDSettings, 18, 650, 44, 44);
@@ -669,6 +677,7 @@ impl App {
         self.launch_url = edit(self.hwnd, "", IDEditUrl, 370, 244, 620, 40);
         self.paste_button = button(self.hwnd, "Вставить", IDPaste, 1000, 244, 110, 40);
         self.launch_button = button(self.hwnd, "Запустить", IDLaunch, 1120, 244, 130, 40);
+        self.add_button = button(self.hwnd, "Добавить", IDAdd, 1000, 292, 110, 36);
         self.status_label = label(self.hwnd, "", 370, TITLE_HEIGHT + 5, 800, 24);
         set_font(self.launch_title, self.title_font);
         set_font(self.launch_hint, self.font);
@@ -677,6 +686,9 @@ impl App {
         set_font(self.launch_url, self.font);
         set_font(self.paste_button, self.font);
         set_font(self.launch_button, self.font);
+        set_font(self.add_button, self.font);
+        set_font(self.back_button, self.font);
+        set_font(self.forward_button, self.font);
         set_font(self.status_label, make_font(14, 400));
 
         self.settings.profile = self.profile.clone();
@@ -769,6 +781,8 @@ impl App {
             MoveWindow(self.min_button, w - 152, 8, 36, 28, FALSE);
             MoveWindow(self.fullscreen_button, w - 108, 8, 36, 28, FALSE);
             MoveWindow(self.close_button, w - 64, 8, 36, 28, FALSE);
+            MoveWindow(self.back_button, w - 566, 8, 36, 28, FALSE);
+            MoveWindow(self.forward_button, w - 520, 8, 36, 28, FALSE);
             MoveWindow(self.hide_ui_button, w - 252, 8, 88, 28, FALSE);
             MoveWindow(self.library_button, w - 394, 8, 132, 28, FALSE);
             MoveWindow(
@@ -784,6 +798,7 @@ impl App {
             MoveWindow(self.launch_url, start_x, 244, input_width, 40, FALSE);
             MoveWindow(self.paste_button, start_x + input_width + 10, 244, 110, 40, FALSE);
             MoveWindow(self.launch_button, start_x + input_width + 130, 244, 130, 40, FALSE);
+            MoveWindow(self.add_button, start_x + input_width + 130, 292, 130, 36, FALSE);
             MoveWindow(self.status_label, content_x, TITLE_HEIGHT + 5, content_width, 24, FALSE);
             if self.browser_hwnd.is_null() {
                 self.browser_hwnd = self.api.browser_hwnd();
@@ -836,6 +851,8 @@ impl App {
         set_visible(self.fullscreen_button, chrome);
         set_visible(self.close_button, chrome);
         set_visible(self.hide_ui_button, chrome);
+        set_visible(self.back_button, chrome && !self.launch_mode && !self.settings_open);
+        set_visible(self.forward_button, chrome && !self.launch_mode && !self.settings_open);
         set_visible(
             self.library_button,
             chrome && !self.launch_mode && !self.settings_open,
@@ -847,6 +864,7 @@ impl App {
             self.launch_url,
             self.paste_button,
             self.launch_button,
+            self.add_button,
         ] {
             set_visible(hwnd, chrome && self.launch_mode && !self.settings_open);
         }
@@ -895,10 +913,6 @@ impl App {
         unsafe {
             SendMessageW(self.launch_url, WM_PASTE, 0, 0);
             SetFocus(self.launch_url);
-        }
-        let url = window_text(self.launch_url);
-        if !url.trim().is_empty() {
-            self.add_url(&url);
         }
     }
 
@@ -1184,6 +1198,21 @@ impl App {
 
     fn on_timer(&mut self) {
         let stats = self.api.stats();
+        let navigation = if stats.browser_ready != 0 {
+            self.api.navigation()
+        } else {
+            0
+        };
+        unsafe {
+            EnableWindow(
+                self.back_button,
+                ((navigation & 1 != 0) && !self.ui_hidden) as i32,
+            );
+            EnableWindow(
+                self.forward_button,
+                ((navigation & 2 != 0) && !self.ui_hidden) as i32,
+            );
+        }
         if stats.browser_ready != 0 {
             if self.browser_hwnd.is_null() && !self.closing && !self.returning_to_library {
                 self.browser_hwnd = self.api.browser_hwnd();
@@ -1222,6 +1251,9 @@ impl App {
                         set_window_text(self.status_label, "Ошибка загрузки");
                         self.log("Ошибка загрузки страницы");
                     }
+                }
+                unsafe {
+                    InvalidateRect(self.hwnd, null(), FALSE);
                 }
             }
             if stats.load_state == 2
@@ -1361,6 +1393,7 @@ impl App {
                 draw_text(dc, 22, 174, "Вставьте ссылку справа,", self.font, p.muted, 290);
                 draw_text(dc, 22, 198, "чтобы создать первую карточку.", self.font, p.muted, 290);
             }
+            let browser_state = self.api.stats();
             for (name, url, card) in &self.card_rects {
                 fill_rect(dc, *card, p.card);
                 fill_rect(
@@ -1398,13 +1431,24 @@ impl App {
                     p.muted,
                     card.right - card.left - 34,
                 );
+                let is_active = self.profile.url.as_str() == url.as_str()
+                    && (browser_state.browser_ready != 0 || browser_state.browser_pending != 0);
+                let (card_status, status_color) = if !is_active {
+                    ("Сохранено · нажмите, чтобы открыть", p.accent)
+                } else if browser_state.browser_pending != 0 || browser_state.load_state == 0 {
+                    ("Загрузка…", p.secondary)
+                } else if browser_state.load_state == 1 {
+                    ("Запущена · нажмите, чтобы открыть", p.accent)
+                } else {
+                    ("Ошибка загрузки · нажмите, чтобы повторить", p.secondary)
+                };
                 draw_text(
                     dc,
                     card.left + 18,
                     card.top + 67,
-                    "Сохранено · нажмите, чтобы открыть",
+                    card_status,
                     self.font,
-                    p.accent,
+                    status_color,
                     card.right - card.left - 34,
                 );
             }
@@ -1994,6 +2038,14 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
                 }
                 IDLibrary => app.show_library(),
                 IDPaste => app.paste_url(),
+                IDAdd => {
+                    if app.launch_mode {
+                        let url = window_text(app.launch_url);
+                        app.add_url(&url);
+                    }
+                }
+                IDBack => app.api.go_back(),
+                IDForward => app.api.go_forward(),
                 IDLaunch => {
                     if app.launch_mode {
                         let url = window_text(app.launch_url);

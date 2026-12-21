@@ -250,6 +250,9 @@ pub const IDAuto: i32 = 9;
 pub const IDPaste: i32 = 10;
 pub const IDLibrary: i32 = 11;
 pub const IDHideUi: i32 = 12;
+pub const IDAdd: i32 = 13;
+pub const IDBack: i32 = 14;
+pub const IDForward: i32 = 15;
 
 pub const BS_PUSHBUTTON: DWORD = 0x00000000;
 pub const BS_FLAT: DWORD = 0x00008000;
