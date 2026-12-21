@@ -69,12 +69,12 @@ $ConsoleBootstrap = Join-Path $Cef 'Release\bootstrapc.exe'
 $StagedConsoleBootstrap = $null
 $StagedConsoleClient = $null
 if (Test-Path $ConsoleBootstrap) {
-    # The console bootstrap loads a DLL named after its executable. Give its
-    # temporary bootstrapc.exe the matching bootstrapc.dll name; the client
-    # still loads vortex_cef.dll from the same directory. This keeps the
-    # bootstrap-only module argument out of Vortex's game-URL argument parser.
-    $StagedConsoleBootstrap = Join-Path $Dist 'bootstrapc.exe'
-    $StagedConsoleClient = Join-Path $Dist 'bootstrapc.dll'
+    # CEF rejects the default bootstrap/bootstrapc module name and only accepts
+    # a --module override for those default executable names. Instead, use a
+    # custom console executable basename with the matching client DLL basename;
+    # no bootstrap-only module argument reaches Vortex's argument parser.
+    $StagedConsoleBootstrap = Join-Path $Dist 'vortex-console.exe'
+    $StagedConsoleClient = Join-Path $Dist 'vortex-console.dll'
     Copy-Item $ConsoleBootstrap $StagedConsoleBootstrap -Force
     Copy-Item $ClientDll $StagedConsoleClient -Force
     $SmokeExe = $StagedConsoleBootstrap
