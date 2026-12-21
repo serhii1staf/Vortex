@@ -86,7 +86,7 @@ impl CefApi {
                     unsafe { FreeLibrary(module) };
                     return Err(format!("vortex_cef.dll does not export {}", $name));
                 }
-                std::mem::transmute::<*mut c_void, $ty>(address)
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(address) }
             }};
         }
 
@@ -227,7 +227,7 @@ impl CefApi {
 impl Drop for CefApi {
     fn drop(&mut self) {
         // CEF must be shut down before this module is unloaded.
-        unsafe { FreeLibrary(self.module) }
+        unsafe { FreeLibrary(self.module) };
     }
 }
 

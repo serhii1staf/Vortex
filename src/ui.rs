@@ -151,7 +151,7 @@ fn set_check(hwnd: HWND, checked: bool) {
 }
 
 fn get_check(hwnd: HWND) -> bool {
-    unsafe { SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED }
+    unsafe { SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED as LRESULT }
 }
 
 fn combo_index(hwnd: HWND) -> usize {
@@ -335,7 +335,7 @@ pub fn run(mut api: CefApi, mut store: ProfileStore, profile: GameProfile, allow
 fn data_directory() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| {
+        .unwrap_or_else(|| {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
         });
     base.join("Vortex")
@@ -566,7 +566,7 @@ impl App {
             unsafe {
                 GetWindowRect(self.hwnd, &mut self.saved_rect);
                 let mut work: RECT = zeroed();
-                if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut c_void, FALSE) == FALSE {
+                if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut c_void, FALSE) == FALSE {
                     work = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
                 }
                 SetWindowPos(

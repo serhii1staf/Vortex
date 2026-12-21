@@ -95,7 +95,7 @@ fn run_client(sandbox_info: *mut c_void) -> i32 {
     let data_dir = {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| {
+            .unwrap_or_else(|| {
                 std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
             });
         base.join("Vortex")
