@@ -250,9 +250,14 @@ class VortexClient : public CefClient,
   }
 
   bool DoClose(CefRefPtr<CefBrowser> browser) override {
-    // Use the standard CEF close handshake. The native window calls
-    // TryCloseBrowser when it receives the resulting WM_CLOSE.
-    return false;
+    // A close requested by CEF (for example, a renderer or child window)
+    // must be routed to the owner window. Handle it here instead of letting
+    // Chromium destroy only the browser and leaving Vortex in a half-closed
+    // state. Programmatic library/shutdown closes set g_close_requested first.
+    (void)browser;
+    if (g_close_requested.load()) return false;
+    if (g_main_hwnd) PostMessageW(g_main_hwnd, WM_CLOSE, 0, 0);
+    return true;
   }
 
   void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
@@ -365,7 +370,12 @@ int32_t VORTEX_CEF_CALL vortex_cef_initialize(
   CefMainArgs args(reinterpret_cast<HINSTANCE>(instance));
   CefSettings settings;
   settings.size = sizeof(settings);
-  settings.multi_threaded_message_loop = 1;
+  // Keep the browser UI thread on the same thread as CefInitialize and the
+  // native Win32 message loop. All browser creation, navigation and shutdown
+  // calls from the Rust client then run on CEF's UI thread. With a separate
+  // CEF UI thread these cross-thread calls were intermittent and could fail
+  // during initialization or close.
+  settings.multi_threaded_message_loop = 0;
   settings.windowless_rendering_enabled = 0;
   settings.external_message_pump = 0;
   settings.persist_session_cookies = 0;
@@ -392,12 +402,20 @@ int32_t VORTEX_CEF_CALL vortex_cef_initialize(
 
   g_app = new VortexApp;
   if (!CefInitialize(args, settings, g_app.get(), effective_sandbox_info)) {
+    // Keep the generic error for the existing UI, but also emit a distinct
+    // diagnostic line so the Chromium log can be correlated with this failure.
+    AppendLog("CefInitialize failed; check cef.log and the staged CEF resources");
     SetError("CefInitialize failed");
     g_app = nullptr;
     return 0;
   }
+  AppendLog("CEF initialized on the native UI thread");
   g_initialized.store(true);
   return 1;
+}
+
+void VORTEX_CEF_CALL vortex_cef_do_message_loop_work(void) {
+  if (g_initialized.load()) CefDoMessageLoopWork();
 }
 
 int32_t VORTEX_CEF_CALL vortex_cef_create_browser(void* hwnd,
@@ -458,6 +476,31 @@ void* VORTEX_CEF_CALL vortex_cef_get_browser_hwnd(void) {
   CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
   if (!browser) return nullptr;
   return browser->GetHost()->GetWindowHandle();
+}
+
+int32_t VORTEX_CEF_CALL vortex_cef_navigation(void) {
+  if (!g_initialized.load() || !g_client) return 0;
+  CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
+  if (!browser) return 0;
+  CefRefPtr<CefFrame> frame = browser->GetMainFrame();
+  if (!frame) return 0;
+  return (frame->CanGoBack() ? 1 : 0) | (frame->CanGoForward() ? 2 : 0);
+}
+
+void VORTEX_CEF_CALL vortex_cef_go_back(void) {
+  if (!g_initialized.load() || !g_client) return;
+  CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
+  if (!browser) return;
+  CefRefPtr<CefFrame> frame = browser->GetMainFrame();
+  if (frame && frame->CanGoBack()) frame->GoBack();
+}
+
+void VORTEX_CEF_CALL vortex_cef_go_forward(void) {
+  if (!g_initialized.load() || !g_client) return;
+  CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
+  if (!browser) return;
+  CefRefPtr<CefFrame> frame = browser->GetMainFrame();
+  if (frame && frame->CanGoForward()) frame->GoForward();
 }
 
 void VORTEX_CEF_CALL vortex_cef_close_browser(int32_t force_close) {

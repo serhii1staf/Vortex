@@ -22,7 +22,9 @@ const CARD_HEIGHT: i32 = 92;
 const CARD_GAP: i32 = 10;
 const MAX_VISIBLE_CARDS: usize = 6;
 const TIMER_ID: usize = 1;
+const CEF_TIMER_ID: usize = 2;
 const MAIN_CLASS: &str = "VortexMainWindow";
+const SETTINGS_CLASS: &str = "VortexSettingsPanel";
 
 const ID_PROFILE_NAME: i32 = 100;
 const ID_BACKEND: i32 = 101;
@@ -327,6 +329,7 @@ fn register_classes() -> bool {
         return true;
     }
     let class_name = wide(MAIN_CLASS);
+    let settings_class_name = wide(SETTINGS_CLASS);
     let cursor = unsafe { LoadCursorW(null_mut(), IDC_ARROW_VALUE as *const u16) };
     let main = WNDCLASSW {
         style: CS_HREDRAW | CS_VREDRAW,
@@ -340,8 +343,20 @@ fn register_classes() -> bool {
         lpszMenuName: null(),
         lpszClassName: class_name.as_ptr(),
     };
+    let settings = WNDCLASSW {
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(app_wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: instance(),
+        hIcon: null_mut(),
+        hCursor: cursor,
+        hbrBackground: null_mut(),
+        lpszMenuName: null(),
+        lpszClassName: settings_class_name.as_ptr(),
+    };
     unsafe {
-        if RegisterClassW(&main) == 0 {
+        if RegisterClassW(&main) == 0 || RegisterClassW(&settings) == 0 {
             return false;
         }
         CLASSES_REGISTERED = true;
@@ -387,6 +402,7 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
         returning_to_library: false,
         launch_mode: true,
         settings_open: false,
+        settings_hwnd: null_mut(),
         settings_rect: RECT::default(),
         ui_hidden: false,
         fullscreen: false,
@@ -446,6 +462,9 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
         ShowWindow(hwnd, SW_SHOWNORMAL);
         UpdateWindow(hwnd);
         SetTimer(hwnd, TIMER_ID, 250, None);
+        // A short timer wakes GetMessageW even when the page is idle, so CEF
+        // does not starve while no native input messages are arriving.
+        SetTimer(hwnd, CEF_TIMER_ID, 10, None);
     }
     if app.profile.url.is_empty() {
         app.show_launch();
@@ -462,23 +481,30 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
             break;
         }
         let focus = unsafe { GetFocus() };
+        let settings_focus = app.settings.all.iter().any(|control| *control == focus);
         let native_focus = focus == hwnd
             || focus == app.launch_url
             || focus == app.paste_button
             || focus == app.launch_button
-            || app.settings.all.iter().any(|control| *control == focus);
+            || settings_focus;
         // IsDialogMessage is useful for the native edit/buttons, but must not
         // steal keyboard input while CEF's browser child owns the focus.
-        let dialog_handled = native_focus && unsafe { IsDialogMessageW(hwnd, &msg) } != FALSE;
+        let dialog_parent = if settings_focus { app.settings_hwnd } else { hwnd };
+        let dialog_handled = native_focus
+            && unsafe { IsDialogMessageW(dialog_parent, &msg) } != FALSE;
         if !dialog_handled {
             unsafe {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
+        // CEF and the native window share the UI thread. Pump after every
+        // dispatched message as well as from the short timer below.
+        app.api.do_message_loop_work();
     }
     unsafe {
         KillTimer(hwnd, TIMER_ID);
+        KillTimer(hwnd, CEF_TIMER_ID);
         // CEF can still deliver parent-window messages during shutdown. Do not
         // dispatch them into an App whose HWND is already being destroyed.
         APP_STATE = null_mut();
@@ -492,7 +518,8 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
             if stats.browser_ready == 0 && stats.browser_pending == 0 {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            app.api.do_message_loop_work();
+            std::thread::sleep(Duration::from_millis(10));
         }
         let stats = app.api.stats();
         if stats.browser_ready != 0 || stats.browser_pending != 0 {
@@ -593,6 +620,7 @@ struct App {
     returning_to_library: bool,
     launch_mode: bool,
     settings_open: bool,
+    settings_hwnd: HWND,
     settings_rect: RECT,
     ui_hidden: bool,
     fullscreen: bool,
@@ -653,7 +681,29 @@ impl App {
 
         self.settings.profile = self.profile.clone();
         self.settings.theme = self.theme;
-        self.settings.create(self.hwnd);
+        let settings_class = wide(SETTINGS_CLASS);
+        let settings_title = wide("Настройки");
+        self.settings_hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                settings_class.as_ptr(),
+                settings_title.as_ptr(),
+                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                SIDEBAR_WIDTH,
+                TITLE_HEIGHT,
+                900,
+                600,
+                self.hwnd,
+                null_mut(),
+                instance(),
+                null_mut(),
+            )
+        };
+        if self.settings_hwnd.is_null() {
+            self.log("Не удалось создать native-панель настроек");
+        } else {
+            self.settings.create(self.settings_hwnd);
+        }
         self.layout();
     }
 
@@ -755,12 +805,25 @@ impl App {
             }
         }
         self.settings_rect = if self.settings_open && !self.ui_hidden {
-            self.settings.layout(RECT {
-                left: SIDEBAR_WIDTH,
+            // Settings replace the whole content area, rather than being
+            // squeezed into the library sidebar or floated over the game.
+            let available = RECT {
+                left: 0,
                 top: TITLE_HEIGHT,
                 right: w,
                 bottom: (h - STATS_BAR_HEIGHT).max(TITLE_HEIGHT),
-            })
+            };
+            unsafe {
+                MoveWindow(
+                    self.settings_hwnd,
+                    available.left,
+                    available.top,
+                    (available.right - available.left).max(1),
+                    (available.bottom - available.top).max(1),
+                    FALSE,
+                );
+            }
+            self.settings.layout(available)
         } else {
             RECT::default()
         };
@@ -791,6 +854,7 @@ impl App {
             self.status_label,
             chrome && !self.launch_mode && !self.settings_open,
         );
+        set_visible(self.settings_hwnd, chrome && self.settings_open);
         self.settings.set_visible(chrome && self.settings_open);
         // Hiding the native interface must not hide the game itself. The browser
         // is moved to the full client area by layout() in that mode.
@@ -1248,44 +1312,11 @@ impl App {
         unsafe {
             GetClientRect(self.hwnd, &mut rect);
         }
-        let w = rect.right - rect.left;
-        let h = rect.bottom - rect.top;
-        if w <= 0 || h <= 0 {
-            unsafe {
-                EndPaint(self.hwnd, &paint);
-            }
-            return;
-        }
-        let buffer_dc = unsafe { CreateCompatibleDC(dc) };
-        let bitmap = if buffer_dc.is_null() {
-            null_mut()
-        } else {
-            unsafe { CreateCompatibleBitmap(dc, w, h) }
-        };
-        if buffer_dc.is_null() || bitmap.is_null() {
-            self.paint_content(dc, rect);
-            if !bitmap.is_null() {
-                unsafe {
-                    DeleteObject(bitmap as HGDIOBJ);
-                }
-            }
-            if !buffer_dc.is_null() {
-                unsafe {
-                    DeleteDC(buffer_dc);
-                }
-            }
-            unsafe {
-                EndPaint(self.hwnd, &paint);
-            }
-            return;
-        }
-        let old_bitmap = unsafe { SelectObject(buffer_dc, bitmap as HGDIOBJ) };
-        self.paint_content(buffer_dc, rect);
+        // Do not BitBlt a full-window bitmap here. With WS_CLIPCHILDREN that
+        // could paint over CEF or standard child controls and leave black
+        // rectangles. The parent only paints its own exposed GDI regions.
+        self.paint_content(dc, rect);
         unsafe {
-            BitBlt(dc, 0, 0, w, h, buffer_dc, 0, 0, SRCCOPY);
-            SelectObject(buffer_dc, old_bitmap);
-            DeleteObject(bitmap as HGDIOBJ);
-            DeleteDC(buffer_dc);
             EndPaint(self.hwnd, &paint);
         }
     }
@@ -1386,7 +1417,10 @@ impl App {
                 right: w,
                 bottom: h - STATS_BAR_HEIGHT,
             };
-            fill_gradient(dc, content, p.panel, p.background);
+            // Keep the label background opaque and identical to the static
+            // controls' WM_CTLCOLORSTATIC brush. Transparent labels over a
+            // gradient caused the flickering/black rectangles in the old UI.
+            fill_rect(dc, content, p.panel);
             draw_text(
                 dc,
                 SIDEBAR_WIDTH + 28,
@@ -1468,20 +1502,31 @@ impl App {
             draw_text(dc, x, bar_top + 12, label, self.font, p.muted, column_width - 20);
             draw_text(dc, x, bar_top + 39, value, self.title_font, p.text, column_width - 20);
         }
-        if self.settings_open && self.settings_rect.right > self.settings_rect.left {
-            let content = RECT {
-                left: SIDEBAR_WIDTH,
-                top: TITLE_HEIGHT,
-                right: w,
-                bottom: (h - STATS_BAR_HEIGHT).max(TITLE_HEIGHT),
-            };
-            fill_rect(dc, content, p.background);
-            fill_rect(dc, self.settings_rect, p.card);
-            let r = self.settings_rect;
-            fill_rect(dc, RECT { left: r.left, top: r.top, right: r.right, bottom: r.top + 1 }, p.border);
-            fill_rect(dc, RECT { left: r.left, top: r.bottom - 1, right: r.right, bottom: r.bottom }, p.border);
-            fill_rect(dc, RECT { left: r.left, top: r.top, right: r.left + 1, bottom: r.bottom }, p.border);
-            fill_rect(dc, RECT { left: r.right - 1, top: r.top, right: r.right, bottom: r.bottom }, p.border);
+
+    }
+
+    fn paint_settings(&self) {
+        if self.settings_hwnd.is_null() {
+            return;
+        }
+        let mut paint: PAINTSTRUCT = unsafe { zeroed() };
+        let dc = unsafe { BeginPaint(self.settings_hwnd, &mut paint) };
+        if dc.is_null() {
+            return;
+        }
+        let mut rect: RECT = unsafe { zeroed() };
+        unsafe {
+            GetClientRect(self.settings_hwnd, &mut rect);
+        }
+        let p = palette(self.theme);
+        fill_rect(dc, rect, p.panel);
+        fill_rect(
+            dc,
+            RECT { left: 0, top: 0, right: rect.right, bottom: 1 },
+            p.border,
+        );
+        unsafe {
+            EndPaint(self.settings_hwnd, &paint);
         }
     }
 
@@ -1776,6 +1821,23 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
         return DefWindowProcW(hwnd, message, wparam, lparam);
     }
     let app = &mut *APP_STATE;
+    if !app.settings_hwnd.is_null() && hwnd == app.settings_hwnd {
+        match message {
+            WM_PAINT => {
+                app.paint_settings();
+                return 0;
+            }
+            WM_ERASEBKGND => return 1,
+            WM_CLOSE => {
+                app.close_settings();
+                return 0;
+            }
+            WM_SIZE => return 0,
+            WM_NCHITTEST => return HTCLIENT as LRESULT,
+            WM_DESTROY => return DefWindowProcW(hwnd, message, wparam, lparam),
+            _ => {}
+        }
+    }
     match message {
         WM_CLOSE => {
             if app.closing {
@@ -1807,6 +1869,8 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
         WM_TIMER => {
             if wparam == TIMER_ID {
                 app.on_timer();
+            } else if wparam == CEF_TIMER_ID {
+                app.api.do_message_loop_work();
             }
             0
         }
@@ -1953,12 +2017,12 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
                     }
                 }
                 WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => (p.text, app.edit_brush),
-                // Labels sit on both solid panels and gradients. A hollow
-                // brush avoids white rectangles and repeated background flicker.
-                _ => (p.text, unsafe { GetStockObject(HOLLOW_BRUSH) } as HBRUSH),
+                // All native labels now sit on the same opaque panel color.
+                // A hollow brush over a parent gradient produced artifacts.
+                _ => (p.text, app.panel_brush),
             };
             unsafe {
-                SetBkMode(dc, TRANSPARENT);
+                SetBkMode(dc, OPAQUE);
                 SetTextColor(dc, text_color);
             }
             brush as LRESULT
@@ -1980,11 +2044,46 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingItem {
+    Title,
+    Close,
+    ProfileLabel,
+    ProfileEdit,
+    BackendLabel,
+    BackendCombo,
+    GpuLabel,
+    GpuCombo,
+    FrameLabel,
+    FrameCombo,
+    PriorityLabel,
+    PriorityCombo,
+    CacheLabel,
+    CacheEdit,
+    HardwareCheck,
+    WebgpuCheck,
+    LowLatencyCheck,
+    VsyncCheck,
+    CacheCheck,
+    ShaderCheck,
+    MonitorCheck,
+    BackgroundCheck,
+    UnsupportedCheck,
+    ResourceSaverCheck,
+    ThemeLabel,
+    ThemeCombo,
+    AutoButton,
+    SaveButton,
+    LogButton,
+    CancelButton,
+    Note,
+}
+
 struct SettingsControls {
     profile: GameProfile,
     theme: UiTheme,
     all: Vec<HWND>,
-    placements: Vec<(HWND, RECT)>,
+    items: Vec<(HWND, SettingItem)>,
     name_edit: HWND,
     backend_combo: HWND,
     gpu_combo: HWND,
@@ -2010,7 +2109,7 @@ impl SettingsControls {
             profile: GameProfile::default(),
             theme: UiTheme::Warm,
             all: Vec::new(),
-            placements: Vec::new(),
+            items: Vec::new(),
             name_edit: null_mut(),
             backend_combo: null_mut(),
             gpu_combo: null_mut(),
@@ -2033,180 +2132,167 @@ impl SettingsControls {
 
     fn create(&mut self, parent: HWND) {
         let mut all = Vec::new();
+        let mut items = Vec::new();
         macro_rules! track {
-            ($value:expr) => {{
+            ($item:expr, $value:expr) => {{
                 let hwnd = $value;
                 all.push(hwnd);
+                items.push((hwnd, $item));
                 hwnd
             }};
         }
-        let title = track!(label(parent, "Настройки", 18, TITLE_HEIGHT + 12, 250, 26));
-        set_font(title, make_font(18, 700));
-        track!(button(parent, "×", IDCancel, 292, TITLE_HEIGHT + 10, 34, 26));
 
-        track!(label(parent, "Название", 18, TITLE_HEIGHT + 48, 100, 22));
-        self.name_edit = track!(edit(parent, "", ID_PROFILE_NAME, 122, TITLE_HEIGHT + 44, 200, 28));
-        track!(label(parent, "Графика", 18, TITLE_HEIGHT + 84, 100, 22));
-        self.backend_combo = track!(combo(
-            parent,
-            ID_BACKEND,
-            122,
-            TITLE_HEIGHT + 80,
-            200,
-            &["Авто", "Direct3D 11 / ANGLE", "Программная (без WebGL)"],
-            0,
+        let title = track!(SettingItem::Title, label(parent, "Настройки", 24, 14, 300, 28));
+        set_font(title, make_font(18, 700));
+        track!(SettingItem::Close, button(parent, "×", IDCancel, 844, 14, 32, 28));
+
+        track!(SettingItem::ProfileLabel, label(parent, "Название", 24, 58, 120, 20));
+        self.name_edit = track!(SettingItem::ProfileEdit, edit(parent, "", ID_PROFILE_NAME, 154, 54, 700, 30));
+
+        track!(SettingItem::BackendLabel, label(parent, "Графика", 24, 104, 300, 20));
+        self.backend_combo = track!(SettingItem::BackendCombo, combo(
+            parent, ID_BACKEND, 24, 126, 300,
+            &["Авто", "Direct3D 11 / ANGLE", "Программная (без WebGL)"], 0,
         ));
-        track!(label(parent, "Видеокарта", 18, TITLE_HEIGHT + 120, 100, 22));
-        self.gpu_combo = track!(combo(
-            parent,
-            ID_GPU,
-            122,
-            TITLE_HEIGHT + 116,
-            200,
-            &["Системная", "Высокая производительность", "Минимум энергии"],
-            0,
+        track!(SettingItem::GpuLabel, label(parent, "Видеокарта", 348, 104, 300, 20));
+        self.gpu_combo = track!(SettingItem::GpuCombo, combo(
+            parent, ID_GPU, 348, 126, 300,
+            &["Системная", "Высокая производительность", "Минимум энергии"], 0,
         ));
-        track!(label(parent, "Кадры", 18, TITLE_HEIGHT + 156, 100, 22));
-        self.frame_combo = track!(combo(
-            parent,
-            ID_FRAME,
-            122,
-            TITLE_HEIGHT + 152,
-            200,
-            &["Системный / VSync", "Низкая латентность", "Без ограничения (эксперимент)"],
-            0,
+
+        track!(SettingItem::FrameLabel, label(parent, "Кадры", 24, 150, 300, 20));
+        self.frame_combo = track!(SettingItem::FrameCombo, combo(
+            parent, ID_FRAME, 24, 172, 300,
+            &["Системный / VSync", "Низкая латентность", "Без ограничения (эксперимент)"], 0,
         ));
-        track!(label(parent, "Приоритет", 18, TITLE_HEIGHT + 192, 100, 22));
-        self.priority_combo = track!(combo(
-            parent,
-            ID_PRIORITY,
-            122,
-            TITLE_HEIGHT + 188,
-            200,
-            &["Обычный", "Выше обычного", "Высокий", "Ниже обычного", "Фоновый"],
-            0,
+        track!(SettingItem::PriorityLabel, label(parent, "Приоритет", 348, 150, 300, 20));
+        self.priority_combo = track!(SettingItem::PriorityCombo, combo(
+            parent, ID_PRIORITY, 348, 172, 300,
+            &["Обычный", "Выше обычного", "Высокий", "Ниже обычного", "Фоновый"], 0,
         ));
-        track!(label(parent, "Кэш, МБ", 18, TITLE_HEIGHT + 228, 100, 22));
-        self.cache_size_edit = track!(edit(parent, "256", ID_CACHE_SIZE, 122, TITLE_HEIGHT + 224, 200, 28));
+
+        track!(SettingItem::CacheLabel, label(parent, "Кэш, МБ", 24, 196, 300, 20));
+        self.cache_size_edit = track!(SettingItem::CacheEdit, edit(parent, "256", ID_CACHE_SIZE, 24, 218, 300, 28));
         unsafe {
             SendMessageW(self.cache_size_edit, EM_SETLIMITTEXT, 4, 0);
         }
-
-        self.hardware_check = track!(checkbox(parent, "Аппаратное ускорение / WebGL", ID_HARDWARE, 18, TITLE_HEIGHT + 264, 304, true));
-        self.webgpu_check = track!(checkbox(parent, "WebGPU (экспериментально)", ID_WEBGPU, 18, TITLE_HEIGHT + 289, 304, false));
-        self.low_latency_check = track!(checkbox(parent, "Низкая латентность ввода", ID_LOW_LATENCY, 18, TITLE_HEIGHT + 314, 304, false));
-        self.vsync_check = track!(checkbox(parent, "VSync", ID_VSYNC, 18, TITLE_HEIGHT + 339, 304, true));
-        self.cache_check = track!(checkbox(parent, "Постоянный кэш браузера", ID_CACHE, 18, TITLE_HEIGHT + 364, 304, true));
-        self.shader_check = track!(checkbox(parent, "Кэш шейдеров на диске", ID_SHADER, 18, TITLE_HEIGHT + 389, 304, true));
-        self.monitor_check = track!(checkbox(parent, "Мониторинг FPS и памяти", ID_MONITOR, 18, TITLE_HEIGHT + 414, 304, true));
-        self.background_check = track!(checkbox(parent, "Не ограничивать фоновые задачи", ID_BACKGROUND, 18, TITLE_HEIGHT + 439, 304, false));
-        self.unsupported_check = track!(checkbox(parent, "Игнорировать блокировку GPU (риск)", ID_UNSUPPORTED, 18, TITLE_HEIGHT + 464, 304, false));
-        self.resource_saver_check = track!(checkbox(parent, "Экономичный режим", ID_RESOURCE_SAVER, 18, TITLE_HEIGHT + 489, 304, true));
-
-        track!(label(parent, "Тема", 18, TITLE_HEIGHT + 526, 100, 22));
-        self.theme_combo = track!(combo(
-            parent,
-            ID_THEME,
-            122,
-            TITLE_HEIGHT + 522,
-            200,
-            &["Тёплая / оранжевая", "Зелёный + синий"],
-            0,
+        track!(SettingItem::ThemeLabel, label(parent, "Тема", 348, 196, 300, 20));
+        self.theme_combo = track!(SettingItem::ThemeCombo, combo(
+            parent, ID_THEME, 348, 218, 300,
+            &["Тёплая / оранжевая", "Зелёный + синий"], 0,
         ));
-        track!(button(parent, "Экономичный профиль", IDAuto, 18, TITLE_HEIGHT + 560, 150, 30));
-        track!(button(parent, "Сохранить", IDSave, 174, TITLE_HEIGHT + 560, 148, 30));
-        track!(button(parent, "Журнал CEF", ID_LOG, 18, TITLE_HEIGHT + 598, 150, 30));
-        track!(button(parent, "Отмена", IDCancel, 174, TITLE_HEIGHT + 598, 148, 30));
-        let note = track!(label(
+
+        self.hardware_check = track!(SettingItem::HardwareCheck, checkbox(parent, "Аппаратное ускорение / WebGL", ID_HARDWARE, 24, 282, 300, true));
+        self.webgpu_check = track!(SettingItem::WebgpuCheck, checkbox(parent, "WebGPU (экспериментально)", ID_WEBGPU, 24, 312, 300, false));
+        self.low_latency_check = track!(SettingItem::LowLatencyCheck, checkbox(parent, "Низкая латентность ввода", ID_LOW_LATENCY, 24, 342, 300, false));
+        self.vsync_check = track!(SettingItem::VsyncCheck, checkbox(parent, "VSync", ID_VSYNC, 24, 372, 300, true));
+        self.cache_check = track!(SettingItem::CacheCheck, checkbox(parent, "Постоянный кэш браузера", ID_CACHE, 24, 402, 300, true));
+
+        self.shader_check = track!(SettingItem::ShaderCheck, checkbox(parent, "Кэш шейдеров на диске", ID_SHADER, 348, 282, 300, true));
+        self.monitor_check = track!(SettingItem::MonitorCheck, checkbox(parent, "Мониторинг FPS и памяти", ID_MONITOR, 348, 312, 300, true));
+        self.background_check = track!(SettingItem::BackgroundCheck, checkbox(parent, "Не ограничивать фоновые задачи", ID_BACKGROUND, 348, 342, 300, false));
+        self.unsupported_check = track!(SettingItem::UnsupportedCheck, checkbox(parent, "Игнорировать блокировку GPU (риск)", ID_UNSUPPORTED, 348, 372, 300, false));
+        self.resource_saver_check = track!(SettingItem::ResourceSaverCheck, checkbox(parent, "Экономичный режим", ID_RESOURCE_SAVER, 348, 402, 300, true));
+
+        track!(SettingItem::AutoButton, button(parent, "Экономичный профиль", IDAuto, 24, 446, 300, 30));
+        track!(SettingItem::SaveButton, button(parent, "Сохранить", IDSave, 348, 446, 300, 30));
+        track!(SettingItem::LogButton, button(parent, "Журнал CEF", ID_LOG, 24, 484, 300, 30));
+        track!(SettingItem::CancelButton, button(parent, "Отмена", IDCancel, 348, 484, 300, 30));
+        let note = track!(SettingItem::Note, label(
             parent,
-            "Флаги графики применяются после перезапуска. GPU / кадр — это rAF, не загрузка адаптера.",
-            18,
-            TITLE_HEIGHT + 636,
-            304,
-            34,
+            "Графические флаги применяются после перезапуска. GPU / кадр — время rAF.",
+            24, 522, 700, 32,
         ));
         set_font(note, make_font(12, 400));
+
         self.all = all;
-        self.capture_placements(parent);
+        self.items = items;
+        let mut rect: RECT = unsafe { zeroed() };
+        unsafe {
+            GetClientRect(parent, &mut rect);
+        }
+        self.layout(rect);
         self.set_visible(false);
     }
 
-    fn capture_placements(&mut self, parent: HWND) {
-        self.placements.clear();
-        for hwnd in &self.all {
-            let mut screen: RECT = unsafe { zeroed() };
-            if unsafe { GetWindowRect(*hwnd, &mut screen) } == FALSE {
-                continue;
-            }
-            let width = screen.right - screen.left;
-            let height = screen.bottom - screen.top;
-            let mut origin = POINT { x: screen.left, y: screen.top };
-            if unsafe { ScreenToClient(parent, &mut origin) } == FALSE {
-                continue;
-            }
-            self.placements.push((
-                *hwnd,
-                RECT {
-                    left: origin.x,
-                    top: origin.y,
-                    right: origin.x + width,
-                    bottom: origin.y + height,
-                },
-            ));
-        }
-    }
-
     fn layout(&mut self, available: RECT) -> RECT {
-        if self.placements.is_empty() {
-            return available;
+        let width = (available.right - available.left).max(320);
+        let height = (available.bottom - available.top).max(240);
+        let margin = 24;
+        let gap = 24;
+        let col_width = ((width - margin * 2 - gap) / 2).max(160);
+        let right_x = margin + col_width + gap;
+        let compact = height < 600;
+        let first_row = if compact { 96 } else { 104 };
+        let row_step = if compact { 42 } else { 46 };
+        let option_start = if compact { 264 } else { 282 };
+        let option_step = if compact { 26 } else { 30 };
+        let action_y = if compact { 406 } else { 446 };
+        let action2_y = action_y + 38;
+        let note_y = action2_y + 38;
+        let mut positions = Vec::new();
+        macro_rules! put {
+            ($item:expr, $x:expr, $y:expr, $w:expr, $h:expr) => {
+                positions.push(($item, RECT {
+                    left: $x,
+                    top: $y,
+                    right: $x + $w,
+                    bottom: $y + $h,
+                }));
+            };
         }
-        let mut design = RECT {
-            left: i32::MAX,
-            top: i32::MAX,
-            right: i32::MIN,
-            bottom: i32::MIN,
-        };
-        for (_, rect) in &self.placements {
-            design.left = design.left.min(rect.left);
-            design.top = design.top.min(rect.top);
-            design.right = design.right.max(rect.right);
-            design.bottom = design.bottom.max(rect.bottom);
+        put!(SettingItem::Title, margin, 14, (width - margin * 2 - 48).max(120), 28);
+        put!(SettingItem::Close, width - margin - 32, 14, 32, 28);
+        put!(SettingItem::ProfileLabel, margin, 58, 120, 20);
+        put!(SettingItem::ProfileEdit, margin + 130, 54, (width - margin * 2 - 130).max(100), 30);
+
+        put!(SettingItem::BackendLabel, margin, first_row, col_width, 20);
+        put!(SettingItem::BackendCombo, margin, first_row + 22, col_width, 28);
+        put!(SettingItem::GpuLabel, right_x, first_row, col_width, 20);
+        put!(SettingItem::GpuCombo, right_x, first_row + 22, col_width, 28);
+        put!(SettingItem::FrameLabel, margin, first_row + row_step, col_width, 20);
+        put!(SettingItem::FrameCombo, margin, first_row + row_step + 22, col_width, 28);
+        put!(SettingItem::PriorityLabel, right_x, first_row + row_step, col_width, 20);
+        put!(SettingItem::PriorityCombo, right_x, first_row + row_step + 22, col_width, 28);
+        put!(SettingItem::CacheLabel, margin, first_row + row_step * 2, col_width, 20);
+        put!(SettingItem::CacheEdit, margin, first_row + row_step * 2 + 22, col_width, 28);
+        put!(SettingItem::ThemeLabel, right_x, first_row + row_step * 2, col_width, 20);
+        put!(SettingItem::ThemeCombo, right_x, first_row + row_step * 2 + 22, col_width, 28);
+
+        let left_checks = [
+            SettingItem::HardwareCheck,
+            SettingItem::WebgpuCheck,
+            SettingItem::LowLatencyCheck,
+            SettingItem::VsyncCheck,
+            SettingItem::CacheCheck,
+        ];
+        let right_checks = [
+            SettingItem::ShaderCheck,
+            SettingItem::MonitorCheck,
+            SettingItem::BackgroundCheck,
+            SettingItem::UnsupportedCheck,
+            SettingItem::ResourceSaverCheck,
+        ];
+        for (index, item) in left_checks.iter().enumerate() {
+            put!(*item, margin, option_start + index as i32 * option_step, col_width, 22);
         }
-        let design_width = (design.right - design.left).max(1);
-        let design_height = (design.bottom - design.top).max(1);
-        let margin = 16;
-        let available_width = (available.right - available.left).max(320);
-        let available_height = (available.bottom - available.top).max(240);
-        let max_width = (available_width - margin * 2).max(280);
-        let max_height = (available_height - margin * 2).max(240);
-        let width = max_width.min(920);
-        let height = max_height.min(680);
-        let left = available.left + (available_width - width) / 2;
-        let top = available.top + (available_height - height) / 2;
-        let outer = RECT {
-            left,
-            top,
-            right: left + width,
-            bottom: top + height,
-        };
-        let inner = RECT {
-            left: left + 24,
-            top: top + 24,
-            right: left + width - 24,
-            bottom: top + height - 24,
-        };
-        let scale_x = (inner.right - inner.left) as f32 / design_width as f32;
-        let scale_y = (inner.bottom - inner.top) as f32 / design_height as f32;
-        for (hwnd, rect) in &self.placements {
-            let x = inner.left + ((rect.left - design.left) as f32 * scale_x) as i32;
-            let y = inner.top + ((rect.top - design.top) as f32 * scale_y) as i32;
-            let width = ((rect.right - rect.left) as f32 * scale_x).max(20.0) as i32;
-            let height = ((rect.bottom - rect.top) as f32 * scale_y).max(18.0) as i32;
-            unsafe {
-                MoveWindow(*hwnd, x, y, width, height, FALSE);
+        for (index, item) in right_checks.iter().enumerate() {
+            put!(*item, right_x, option_start + index as i32 * option_step, col_width, 22);
+        }
+        put!(SettingItem::AutoButton, margin, action_y, col_width, 30);
+        put!(SettingItem::SaveButton, right_x, action_y, col_width, 30);
+        put!(SettingItem::LogButton, margin, action2_y, col_width, 30);
+        put!(SettingItem::CancelButton, right_x, action2_y, col_width, 30);
+        put!(SettingItem::Note, margin, note_y, (width - margin * 2).max(120), 32);
+
+        for (hwnd, item) in &self.items {
+            if let Some((_, rect)) = positions.iter().find(|(candidate, _)| candidate == item) {
+                unsafe {
+                    MoveWindow(*hwnd, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, FALSE);
+                }
             }
         }
-        outer
+        available
     }
 
     fn set_visible(&self, visible: bool) {

@@ -37,12 +37,16 @@ int32_t VORTEX_CEF_CALL vortex_cef_initialize(
     const char* switches,
     int32_t allow_no_sandbox,
     void* sandbox_info);
+void VORTEX_CEF_CALL vortex_cef_do_message_loop_work(void);
 int32_t VORTEX_CEF_CALL vortex_cef_create_browser(void* hwnd,
                                                    const wchar_t* url,
                                                    int32_t webgl_enabled,
                                                    int32_t monitor_enabled);
 int32_t VORTEX_CEF_CALL vortex_cef_try_close_browser(void);
 void* VORTEX_CEF_CALL vortex_cef_get_browser_hwnd(void);
+int32_t VORTEX_CEF_CALL vortex_cef_navigation(void);
+void VORTEX_CEF_CALL vortex_cef_go_back(void);
+void VORTEX_CEF_CALL vortex_cef_go_forward(void);
 void VORTEX_CEF_CALL vortex_cef_close_browser(int32_t force_close);
 void VORTEX_CEF_CALL vortex_cef_shutdown(void);
 void VORTEX_CEF_CALL vortex_cef_get_stats(VortexStats* stats);

@@ -31,9 +31,13 @@ type Initialize = unsafe extern "C" fn(
     i32,
     *mut c_void,
 ) -> i32;
+type DoMessageLoopWork = unsafe extern "C" fn();
 type CreateBrowser = unsafe extern "C" fn(*mut c_void, *const u16, i32, i32) -> i32;
 type TryCloseBrowser = unsafe extern "C" fn() -> i32;
 type GetBrowserHwnd = unsafe extern "C" fn() -> *mut c_void;
+type Navigation = unsafe extern "C" fn() -> i32;
+type GoBack = unsafe extern "C" fn();
+type GoForward = unsafe extern "C" fn();
 type CloseBrowser = unsafe extern "C" fn(i32);
 type Shutdown = unsafe extern "C" fn();
 type GetStats = unsafe extern "C" fn(*mut Stats);
@@ -47,9 +51,13 @@ pub struct CefApi {
     execute_process: ExecuteProcess,
     sandbox_available: SandboxAvailable,
     initialize: Initialize,
+    do_message_loop_work: DoMessageLoopWork,
     create_browser: CreateBrowser,
     try_close_browser: TryCloseBrowser,
     get_browser_hwnd: GetBrowserHwnd,
+    navigation: Navigation,
+    go_back: GoBack,
+    go_forward: GoForward,
     close_browser: CloseBrowser,
     shutdown: Shutdown,
     get_stats: GetStats,
@@ -99,9 +107,13 @@ impl CefApi {
             execute_process: symbol!("vortex_cef_execute_process", ExecuteProcess),
             sandbox_available: symbol!("vortex_cef_sandbox_available", SandboxAvailable),
             initialize: symbol!("vortex_cef_initialize", Initialize),
+            do_message_loop_work: symbol!("vortex_cef_do_message_loop_work", DoMessageLoopWork),
             create_browser: symbol!("vortex_cef_create_browser", CreateBrowser),
             try_close_browser: symbol!("vortex_cef_try_close_browser", TryCloseBrowser),
             get_browser_hwnd: symbol!("vortex_cef_get_browser_hwnd", GetBrowserHwnd),
+            navigation: symbol!("vortex_cef_navigation", Navigation),
+            go_back: symbol!("vortex_cef_go_back", GoBack),
+            go_forward: symbol!("vortex_cef_go_forward", GoForward),
             close_browser: symbol!("vortex_cef_close_browser", CloseBrowser),
             shutdown: symbol!("vortex_cef_shutdown", Shutdown),
             get_stats: symbol!("vortex_cef_get_stats", GetStats),
@@ -161,6 +173,13 @@ impl CefApi {
         }
     }
 
+    /// CEF uses the same UI thread as the native window when
+    /// multi_threaded_message_loop is false. Pump it regularly from the Win32
+    /// message loop; this function is a no-op before initialization.
+    pub fn do_message_loop_work(&self) {
+        unsafe { (self.do_message_loop_work)() };
+    }
+
     pub fn create_browser(
         &self,
         hwnd: *mut c_void,
@@ -190,6 +209,19 @@ impl CefApi {
 
     pub fn browser_hwnd(&self) -> *mut c_void {
         unsafe { (self.get_browser_hwnd)() }
+    }
+
+    /// Bit 0 means Back is available, bit 1 means Forward is available.
+    pub fn navigation(&self) -> i32 {
+        unsafe { (self.navigation)() }
+    }
+
+    pub fn go_back(&self) {
+        unsafe { (self.go_back)() };
+    }
+
+    pub fn go_forward(&self) {
+        unsafe { (self.go_forward)() };
     }
 
     pub fn close_browser(&self, force: bool) {

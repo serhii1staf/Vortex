@@ -3,9 +3,13 @@ EXPORTS
     vortex_cef_execute_process
     vortex_cef_sandbox_available
     vortex_cef_initialize
+    vortex_cef_do_message_loop_work
     vortex_cef_create_browser
     vortex_cef_try_close_browser
     vortex_cef_get_browser_hwnd
+    vortex_cef_navigation
+    vortex_cef_go_back
+    vortex_cef_go_forward
     vortex_cef_close_browser
     vortex_cef_shutdown
     vortex_cef_get_stats
