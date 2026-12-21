@@ -1,44 +1,68 @@
-use vortex::model::ProfileStore;
+#![cfg(windows)]
 
-#[cfg(windows)]
-use vortex::cef::CefApi;
-#[cfg(windows)]
-use vortex::model::GameProfile;
-#[cfg(windows)]
-use vortex::{process, ui};
+use std::ffi::c_void;
 
-#[cfg(windows)]
-fn main() {
-    let code = windows_main();
-    if code != 0 {
-        std::process::exit(code);
+use crate::cef::CefApi;
+use crate::model::{GameProfile, ProfileStore};
+use crate::{process, ui};
+
+/// Entry point used by CEF's bootstrap.exe. The launcher owns sandbox_info;
+/// it must be forwarded unchanged to CefExecuteProcess and CefInitialize.
+#[no_mangle]
+pub unsafe extern "C" fn RunWinMain(
+    _instance: crate::win32::HINSTANCE,
+    _command_line: *mut u16,
+    _command_show: i32,
+    sandbox_info: *mut c_void,
+    _version_info: *mut c_void,
+) -> i32 {
+    run_client_ffi(sandbox_info)
+}
+
+/// Console counterpart used by bootstrapc.exe and command-line smoke tests.
+#[no_mangle]
+pub unsafe extern "C" fn RunConsoleMain(
+    _argc: i32,
+    _argv: *mut *mut std::ffi::c_char,
+    sandbox_info: *mut c_void,
+    _version_info: *mut c_void,
+) -> i32 {
+    run_client_ffi(sandbox_info)
+}
+
+fn run_client_ffi(sandbox_info: *mut c_void) -> i32 {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_client(sandbox_info))) {
+        Ok(code) => code,
+        Err(_) => 101,
     }
 }
 
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("Vortex is a native Windows application. Build it with the x86_64-pc-windows-msvc target.");
-}
-
-#[cfg(windows)]
-fn windows_main() -> i32 {
-    let api = match CefApi::load() {
+fn run_client(sandbox_info: *mut c_void) -> i32 {
+    let allow_no_sandbox = std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--allow-no-sandbox");
+    let mut api = match CefApi::load() {
         Ok(api) => api,
         Err(error) => {
             eprintln!("{error}");
             return 1;
         }
     };
+    api.set_sandbox_info(sandbox_info);
 
     // This scan is deliberately limited to the explicit safety override. All
     // other arguments are handled only after CEF has had a chance to run a
     // subprocess, because CEF subprocess command lines contain --type=....
-    let allow_no_sandbox = std::env::args()
-        .skip(1)
-        .any(|arg| arg == "--allow-no-sandbox");
     let subprocess_result = api.execute_process(allow_no_sandbox);
     if subprocess_result >= 0 {
         return subprocess_result;
+    }
+
+    // Only the browser process needs the UI and a non-null sandbox object.
+    // CEF subprocesses are handed to CefExecuteProcess before this check.
+    if sandbox_info.is_null() && !allow_no_sandbox {
+        eprintln!("CEF bootstrap did not provide sandbox information; refusing to start unsandboxed.");
+        return 1;
     }
 
     let mut url = None;
@@ -46,7 +70,7 @@ fn windows_main() -> i32 {
         match arg.as_str() {
             "--allow-no-sandbox" => {}
             "--help" | "-h" => {
-                println!("Vortex — native Windows CEF game runtime\n\nUsage: Vortex.exe [https://game.example] [--allow-no-sandbox]\n\nThe override is intended only for diagnostics. The normal runtime refuses to start without the Windows CEF sandbox.");
+                println!("Vortex — native Windows CEF game runtime\n\nUsage: vortex.exe [https://game.example] [--allow-no-sandbox]\n\nThe override is intended only for diagnostics. The normal runtime refuses to start without the Windows CEF sandbox.");
                 return 0;
             }
             value if value.starts_with("--") => {

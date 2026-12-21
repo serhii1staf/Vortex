@@ -27,14 +27,22 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
 }
 
-Write-Host 'Building Vortex.exe...'
-& cargo build --release --manifest-path (Join-Path $Root 'Cargo.toml') --target x86_64-pc-windows-msvc
+Write-Host 'Building the Vortex client DLL...'
+& cargo build --release --lib --manifest-path (Join-Path $Root 'Cargo.toml') --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE -ne 0) { throw 'Rust release build failed' }
 
 if (Test-Path $Dist) { Remove-Item $Dist -Recurse -Force }
 New-Item -ItemType Directory -Path $Dist -Force | Out-Null
 $RustOut = Join-Path $Root 'target\x86_64-pc-windows-msvc\release'
-Copy-Item (Join-Path $RustOut 'vortex.exe') $Dist -Force
+$ClientDll = Join-Path $RustOut 'vortex.dll'
+$Bootstrap = Join-Path $Cef 'Release\bootstrap.exe'
+if (-not (Test-Path $ClientDll)) { throw "Rust client DLL was not produced: $ClientDll" }
+if (-not (Test-Path $Bootstrap)) { throw "CEF bootstrap.exe is missing from the pinned archive: $Bootstrap" }
+# CEF M138+ loads vortex.dll from the bootstrap executable with the same base
+# name. The Rust client exports RunWinMain/RunConsoleMain.
+Copy-Item $ClientDll (Join-Path $Dist 'vortex.dll') -Force
+Copy-Item $Bootstrap (Join-Path $Dist 'vortex.exe') -Force
+Copy-Item (Join-Path $Root 'native\vortex.exe.manifest') (Join-Path $Dist 'vortex.exe.manifest') -Force
 $AdapterCandidates = @(
     (Join-Path $NativeBuild 'bin\Release\vortex_cef.dll'),
     (Join-Path $NativeBuild 'Release\vortex_cef.dll'),
@@ -53,9 +61,19 @@ Copy-Item (Join-Path $Cef 'Resources\*') $Dist -Recurse -Force
 Copy-Item (Join-Path $Cef 'LICENSE.txt') (Join-Path $Dist 'CEF-LICENSE.txt') -Force -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $Root 'THIRD_PARTY_NOTICES.md') (Join-Path $Dist 'THIRD_PARTY_NOTICES.md') -Force -ErrorAction SilentlyContinue
 
-Write-Host 'Smoke testing Vortex.exe --help...'
-& (Join-Path $Dist 'vortex.exe') --help
-if ($LASTEXITCODE -ne 0) { throw 'Vortex.exe --help smoke test failed' }
+Write-Host 'Smoke testing vortex.exe --help with a timeout...'
+$Exe = Join-Path $Dist 'vortex.exe'
+$Process = Start-Process -FilePath $Exe -ArgumentList '--help' -WorkingDirectory $Dist -PassThru
+$Watch = [System.Diagnostics.Stopwatch]::StartNew()
+while (-not $Process.HasExited) {
+    if ($Watch.Elapsed.TotalSeconds -gt 30) {
+        $Process.Kill()
+        throw 'vortex.exe --help smoke test timed out'
+    }
+    Start-Sleep -Milliseconds 100
+}
+if ($Process.ExitCode -ne 0) { throw "vortex.exe --help smoke test failed with exit code $($Process.ExitCode)" }
+$Process.Dispose()
 
 Compress-Archive -Path (Join-Path $Dist '*') -DestinationPath (Join-Path $Root 'dist\Vortex-windows-x64.zip') -Force
 

@@ -1,6 +1,7 @@
 fn main() {
     // The CEF adapter is loaded with LoadLibraryW at runtime. Keeping it out of
-    // the Rust link step also keeps CEF subprocess startup in the same EXE.
+    // the Rust link step lets the bootstrap launcher load the Rust client DLL
+    // and run every CEF subprocess through the same client entry point.
     println!("cargo:rerun-if-changed=native/vortex_cef.cpp");
     println!("cargo:rerun-if-changed=native/vortex_cef.h");
     println!("cargo:rerun-if-changed=native/CMakeLists.txt");

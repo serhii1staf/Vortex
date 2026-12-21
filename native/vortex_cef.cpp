@@ -17,7 +17,6 @@
 #include "include/cef_display_handler.h"
 #include "include/cef_life_span_handler.h"
 #include "include/cef_load_handler.h"
-#include "include/cef_sandbox_win.h"
 
 namespace {
 
@@ -246,28 +245,23 @@ class VortexClient : public CefClient,
 CefRefPtr<VortexApp> g_app;
 CefRefPtr<VortexClient> g_client;
 
-#if defined(CEF_USE_SANDBOX)
-std::unique_ptr<CefScopedSandboxInfo> g_sandbox;
-#endif
-
 }  // namespace
 
 extern "C" {
 
 int32_t VORTEX_CEF_CALL vortex_cef_execute_process(void* instance,
-                                                    int32_t allow_no_sandbox) {
-  (void)allow_no_sandbox;
+                                                    int32_t allow_no_sandbox,
+                                                    void* sandbox_info) {
   CefMainArgs args(reinterpret_cast<HINSTANCE>(instance));
-#if defined(CEF_USE_SANDBOX)
-  CefScopedSandboxInfo sandbox;
-  return CefExecuteProcess(args, nullptr, sandbox.sandbox_info());
-#else
-  return CefExecuteProcess(args, nullptr, nullptr);
-#endif
+  // M138+ bootstrap.exe owns the sandbox object and passes it to the client
+  // DLL. Do not create a second sandbox object in this adapter DLL. The
+  // explicit diagnostic override must also discard the bootstrap object.
+  void* effective_sandbox_info = allow_no_sandbox ? nullptr : sandbox_info;
+  return CefExecuteProcess(args, nullptr, effective_sandbox_info);
 }
 
 int32_t VORTEX_CEF_CALL vortex_cef_sandbox_available(void) {
-#if defined(CEF_USE_SANDBOX)
+#if defined(CEF_USE_BOOTSTRAP)
   return 1;
 #else
   return 0;
@@ -280,7 +274,8 @@ int32_t VORTEX_CEF_CALL vortex_cef_initialize(
     const wchar_t* root_cache_path,
     const wchar_t* log_file,
     const char* switches,
-    int32_t allow_no_sandbox) {
+    int32_t allow_no_sandbox,
+    void* sandbox_info) {
   if (g_initialized.load()) {
     SetError("CEF is already initialized");
     return 0;
@@ -305,26 +300,23 @@ int32_t VORTEX_CEF_CALL vortex_cef_initialize(
   if (root_cache_path) settings.root_cache_path = root_cache_path;
   if (log_file) settings.log_file = log_file;
 
-#if defined(CEF_USE_SANDBOX)
-  g_sandbox.reset(new CefScopedSandboxInfo);
-  settings.no_sandbox = allow_no_sandbox ? 1 : 0;
-  void* sandbox_info = g_sandbox->sandbox_info();
-#else
+#if !defined(CEF_USE_BOOTSTRAP)
   if (!allow_no_sandbox) {
     SetError("This CEF build has no Windows sandbox support; refusing to start unsandboxed");
     return 0;
   }
-  settings.no_sandbox = 1;
-  void* sandbox_info = nullptr;
 #endif
+  if (!sandbox_info && !allow_no_sandbox) {
+    SetError("Bootstrap did not provide sandbox information; refusing to start unsandboxed");
+    return 0;
+  }
+  settings.no_sandbox = allow_no_sandbox ? 1 : 0;
+  void* effective_sandbox_info = allow_no_sandbox ? nullptr : sandbox_info;
 
   g_app = new VortexApp;
-  if (!CefInitialize(args, settings, g_app.get(), sandbox_info)) {
+  if (!CefInitialize(args, settings, g_app.get(), effective_sandbox_info)) {
     SetError("CefInitialize failed");
     g_app = nullptr;
-#if defined(CEF_USE_SANDBOX)
-    g_sandbox.reset();
-#endif
     return 0;
   }
   g_initialized.store(true);
@@ -391,9 +383,6 @@ void VORTEX_CEF_CALL vortex_cef_shutdown(void) {
   g_client = nullptr;
   g_app = nullptr;
   CefShutdown();
-#if defined(CEF_USE_SANDBOX)
-  g_sandbox.reset();
-#endif
 }
 
 void VORTEX_CEF_CALL vortex_cef_get_stats(VortexStats* stats) {

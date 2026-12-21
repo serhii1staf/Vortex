@@ -25,7 +25,7 @@ embedded in that window using the Alloy runtime.
 
 ## Build and test on Windows
 
-Requirements: Windows 10/11 x64, Visual Studio 2022 C++ workload, CMake 3.21+,
+Requirements: Windows 10/11 x64, a Visual Studio C++ workload, CMake 3.21+,
 Rust stable and PowerShell 7+.
 
 ```powershell
@@ -34,10 +34,12 @@ rustup target add x86_64-pc-windows-msvc
 ```
 
 The script downloads the exact CEF archive, verifies its upstream SHA1, builds
-`vortex_cef.dll`, runs the Rust tests, builds `vortex.exe`, copies the CEF runtime,
-smoke-tests `--help`, creates a ZIP and builds an Inno Setup installer. The CI file
-`.github/workflows/windows-release.yml` performs the same build on
-`windows-2025` and uploads the artifacts.
+`vortex_cef.dll`, runs the Rust tests and builds the Rust `vortex.dll` client.
+It stages CEF's `bootstrap.exe` as `vortex.exe` beside that client DLL (CEF's
+M138+ Windows sandbox layout), copies the CEF runtime, smoke-tests `--help` with
+a timeout, creates a ZIP and builds an Inno Setup installer. The CI file
+`.github/workflows/windows-release.yml` performs the same build on `windows-2025`
+and uploads the artifacts.
 
 To build without the installer:
 

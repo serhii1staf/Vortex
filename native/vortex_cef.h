@@ -25,7 +25,8 @@ typedef struct VortexStats {
 // Called before any Rust/Win32 initialization. Returns -1 for the browser
 // process and a non-negative exit code for a CEF subprocess.
 int32_t VORTEX_CEF_CALL vortex_cef_execute_process(void* instance,
-                                                    int32_t allow_no_sandbox);
+                                                    int32_t allow_no_sandbox,
+                                                    void* sandbox_info);
 int32_t VORTEX_CEF_CALL vortex_cef_sandbox_available(void);
 int32_t VORTEX_CEF_CALL vortex_cef_initialize(
     void* instance,
@@ -33,7 +34,8 @@ int32_t VORTEX_CEF_CALL vortex_cef_initialize(
     const wchar_t* root_cache_path,
     const wchar_t* log_file,
     const char* switches,
-    int32_t allow_no_sandbox);
+    int32_t allow_no_sandbox,
+    void* sandbox_info);
 int32_t VORTEX_CEF_CALL vortex_cef_create_browser(void* hwnd,
                                                    const wchar_t* url,
                                                    int32_t webgl_enabled,

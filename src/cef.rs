@@ -19,7 +19,7 @@ pub struct Stats {
     pub fullscreen: i32,
 }
 
-type ExecuteProcess = unsafe extern "C" fn(*mut c_void, i32) -> i32;
+type ExecuteProcess = unsafe extern "C" fn(*mut c_void, i32, *mut c_void) -> i32;
 type SandboxAvailable = unsafe extern "C" fn() -> i32;
 type Initialize = unsafe extern "C" fn(
     *mut c_void,
@@ -28,6 +28,7 @@ type Initialize = unsafe extern "C" fn(
     *const u16,
     *const c_char,
     i32,
+    *mut c_void,
 ) -> i32;
 type CreateBrowser = unsafe extern "C" fn(*mut c_void, *const u16, i32, i32) -> i32;
 type TryCloseBrowser = unsafe extern "C" fn() -> i32;
@@ -40,6 +41,7 @@ type LastError = unsafe extern "C" fn() -> *const c_char;
 
 pub struct CefApi {
     module: HMODULE,
+    sandbox_info: *mut c_void,
     execute_process: ExecuteProcess,
     sandbox_available: SandboxAvailable,
     initialize: Initialize,
@@ -90,6 +92,7 @@ impl CefApi {
 
         Ok(Self {
             module,
+            sandbox_info: ptr::null_mut(),
             execute_process: symbol!("vortex_cef_execute_process", ExecuteProcess),
             sandbox_available: symbol!("vortex_cef_sandbox_available", SandboxAvailable),
             initialize: symbol!("vortex_cef_initialize", Initialize),
@@ -104,11 +107,19 @@ impl CefApi {
         })
     }
 
-    /// Must be the first operation in main. CEF uses the same EXE for renderer,
+    /// The bootstrap launcher owns the sandbox object. Keep the pointer it
+    /// supplied and pass it unchanged to both CEF process entry points.
+    pub fn set_sandbox_info(&mut self, sandbox_info: *mut c_void) {
+        self.sandbox_info = sandbox_info;
+    }
+
+    /// Must be the first CEF operation. CEF uses the same EXE for renderer,
     /// GPU and utility subprocesses.
     pub fn execute_process(&self, allow_no_sandbox: bool) -> i32 {
         let instance = unsafe { crate::win32::GetModuleHandleW(ptr::null()) };
-        unsafe { (self.execute_process)(instance, allow_no_sandbox as i32) }
+        unsafe {
+            (self.execute_process)(instance, allow_no_sandbox as i32, self.sandbox_info)
+        }
     }
 
     pub fn sandbox_available(&self) -> bool {
@@ -136,6 +147,7 @@ impl CefApi {
                 log.as_ptr(),
                 switches.as_ptr(),
                 allow_no_sandbox as i32,
+                self.sandbox_info,
             )
         };
         if result == 0 {

@@ -6,6 +6,10 @@ rust-version = "1.82"
 description = "Native Windows CEF game runtime"
 license = "MIT"
 build = "build.rs"
+autobins = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 
