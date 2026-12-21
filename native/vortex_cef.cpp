@@ -172,8 +172,6 @@ class VortexClient : public CefClient,
                         const CefString& source,
                         int line) override {
     const std::string text = message.ToString();
-    AppendLog("console [" + source.ToString() + ":" + std::to_string(line) +
-              "] " + text);
     int fps = 0;
     int frame_us = 0;
     int input_us = 0;
@@ -186,6 +184,9 @@ class VortexClient : public CefClient,
       g_input_latency_us.store(input_us < 0 ? 0 : input_us);
       return true;
     }
+    (void)level;
+    AppendLog("console [" + source.ToString() + ":" + std::to_string(line) +
+              "] " + text);
     return false;
   }
 

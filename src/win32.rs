@@ -468,6 +468,7 @@ extern "system" {
     pub fn EnableWindow(hwnd: HWND, enable: BOOL) -> BOOL;
     pub fn IsWindow(hwnd: HWND) -> BOOL;
     pub fn GetParent(hwnd: HWND) -> HWND;
+    pub fn GetFocus() -> HWND;
     pub fn SetFocus(hwnd: HWND) -> HWND;
     pub fn SetTimer(hwnd: HWND, id: SIZE_T, elapsed: UINT, callback: TIMERPROC) -> SIZE_T;
     pub fn KillTimer(hwnd: HWND, id: SIZE_T) -> BOOL;

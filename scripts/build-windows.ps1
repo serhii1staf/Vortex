@@ -122,6 +122,53 @@ if ($SmokeExe -ne $Exe) {
     $UiProcess.Dispose()
 }
 
+Write-Host 'Smoke testing a real CEF page load...'
+$ProfileDir = Join-Path $env:LOCALAPPDATA 'Vortex'
+$PageUiLog = Join-Path $ProfileDir 'vortex-ui.log'
+Remove-Item $PageUiLog -Force -ErrorAction SilentlyContinue
+$PageOut = Join-Path $Build 'vortex-page-smoke.stdout.txt'
+$PageErr = Join-Path $Build 'vortex-page-smoke.stderr.txt'
+$PageProcess = Start-Process -FilePath $SmokeExe -ArgumentList 'https://example.com' -WorkingDirectory $Dist -PassThru -RedirectStandardOutput $PageOut -RedirectStandardError $PageErr
+try {
+    $PageWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $PageLoaded = $false
+    while ($PageWatch.Elapsed.TotalSeconds -lt 20) {
+        if ($PageProcess.HasExited) {
+            Write-Host "Page smoke process exited with code $($PageProcess.ExitCode)."
+            Get-Content $PageOut, $PageErr -ErrorAction SilentlyContinue
+            throw 'CEF page smoke process exited unexpectedly'
+        }
+        if (Test-Path $PageUiLog) {
+            $PageLog = Get-Content $PageUiLog -Raw -ErrorAction SilentlyContinue
+            if ($PageLog -match 'ERROR|Ошибка загрузки|Не удалось открыть|Не удалось инициализировать|Не удалось сохранить') {
+                Write-Host $PageLog
+                throw 'CEF page smoke reported an error'
+            }
+            if ($PageLog -match 'Страница загружена') {
+                $PageLoaded = $true
+                break
+            }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not $PageLoaded) {
+        Write-Host 'Page smoke did not reach the loaded state. Logs:'
+        Get-Content $PageUiLog, $PageOut, $PageErr -ErrorAction SilentlyContinue
+        throw 'CEF page smoke timed out'
+    }
+    Write-Host 'CEF page reached the loaded state.'
+} finally {
+    if (-not $PageProcess.HasExited) {
+        & taskkill /PID $PageProcess.Id /T /F | Out-Null
+        $PageProcess.WaitForExit(5000) | Out-Null
+        if (-not $PageProcess.HasExited) {
+            $PageProcess.Kill()
+            $PageProcess.WaitForExit()
+        }
+    }
+    $PageProcess.Dispose()
+}
+
 if ($StagedConsoleBootstrap) { Remove-Item $StagedConsoleBootstrap -Force }
 if ($StagedConsoleClient) { Remove-Item $StagedConsoleClient -Force }
 

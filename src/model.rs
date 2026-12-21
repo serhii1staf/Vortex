@@ -257,7 +257,7 @@ impl Default for GameProfile {
     fn default() -> Self {
         Self {
             id: "default".into(),
-            name: "Default".into(),
+            name: "По умолчанию".into(),
             url: String::new(),
             graphics_backend: GraphicsBackend::Auto,
             gpu_preference: GpuPreference::System,

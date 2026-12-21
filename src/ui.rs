@@ -47,11 +47,13 @@ const HOTKEY_F11: i32 = 1001;
 const HOTKEY_SETTINGS: i32 = 1002;
 const HOTKEY_LIBRARY: i32 = 1003;
 const HOTKEY_HIDE_UI: i32 = 1004;
+const HOTKEY_LAUNCH: i32 = 1005;
 const HOTKEYS: &[(i32, u32, u32)] = &[
     (HOTKEY_F11, MOD_NOREPEAT, VK_F11 as u32),
     (HOTKEY_SETTINGS, MOD_CONTROL | MOD_NOREPEAT, b'O' as u32),
     (HOTKEY_LIBRARY, MOD_CONTROL | MOD_NOREPEAT, b'B' as u32),
     (HOTKEY_HIDE_UI, MOD_CONTROL | MOD_NOREPEAT, b'H' as u32),
+    (HOTKEY_LAUNCH, MOD_CONTROL | MOD_NOREPEAT, VK_RETURN as u32),
 ];
 
 static mut APP_STATE: *mut App = null_mut();
@@ -442,8 +444,17 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
             app.quit_code = if result == 0 { msg.wParam as i32 } else { 1 };
             break;
         }
-        unsafe {
-            if IsDialogMessageW(hwnd, &msg) == FALSE {
+        let focus = unsafe { GetFocus() };
+        let native_focus = focus == hwnd
+            || focus == app.launch_url
+            || focus == app.paste_button
+            || focus == app.launch_button
+            || app.settings.all.iter().any(|control| *control == focus);
+        // IsDialogMessage is useful for the native edit/buttons, but must not
+        // steal keyboard input while CEF's browser child owns the focus.
+        let dialog_handled = native_focus && unsafe { IsDialogMessageW(hwnd, &msg) } != FALSE;
+        if !dialog_handled {
+            unsafe {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -1003,12 +1014,12 @@ impl App {
                 SetWindowLongPtrW(self.hwnd, GWL_STYLE, self.saved_style);
                 SetWindowPos(
                     self.hwnd,
-                    null_mut(),
+                    HWND_NOTOPMOST_VALUE as HWND,
                     self.saved_rect.left,
                     self.saved_rect.top,
                     self.saved_rect.right - self.saved_rect.left,
                     self.saved_rect.bottom - self.saved_rect.top,
-                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW,
+                    SWP_FRAMECHANGED | SWP_SHOWWINDOW,
                 );
             }
             self.fullscreen = false;
@@ -1047,12 +1058,25 @@ impl App {
             if stats.load_state != self.last_load_state {
                 self.last_load_state = stats.load_state;
                 match stats.load_state {
-                    0 => set_window_text(self.status_label, "Загрузка игры…"),
-                    1 => set_window_text(self.status_label, "Игра запущена"),
-                    _ => set_window_text(self.status_label, "Ошибка загрузки"),
+                    0 => {
+                        set_window_text(self.status_label, "Загрузка игры…");
+                        self.log("Загрузка страницы");
+                    }
+                    1 => {
+                        set_window_text(self.status_label, "Игра запущена");
+                        self.log("Страница загружена");
+                    }
+                    _ => {
+                        set_window_text(self.status_label, "Ошибка загрузки");
+                        self.log("Ошибка загрузки страницы");
+                    }
                 }
             }
-            if stats.load_state == 2 && !self.error_reported {
+            if stats.load_state == 2
+                && !self.error_reported
+                && !self.returning_to_library
+                && !self.closing
+            {
                 self.error_reported = true;
                 let error = self.api.error();
                 let error = if error.is_empty() {
@@ -1064,7 +1088,8 @@ impl App {
                 set_window_text(self.status_label, &error);
                 message_box(self.hwnd, &error, "Vortex — ошибка загрузки", MB_ICONERROR);
             }
-        } else if stats.browser_pending != 0 && !self.launch_mode {
+        } else if stats.browser_pending != 0 && !self.launch_mode && self.last_load_state != 0 {
+            self.last_load_state = 0;
             set_window_text(self.status_label, "Создание окна игры…");
         }
 
@@ -1491,6 +1516,12 @@ impl App {
             }
             HOTKEY_LIBRARY => self.show_library(),
             HOTKEY_HIDE_UI => self.toggle_ui_visibility(),
+            HOTKEY_LAUNCH => {
+                if self.launch_mode {
+                    let url = window_text(self.launch_url);
+                    self.launch(&url);
+                }
+            }
             _ => return false,
         }
         true
