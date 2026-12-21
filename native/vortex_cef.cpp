@@ -482,25 +482,25 @@ int32_t VORTEX_CEF_CALL vortex_cef_navigation(void) {
   if (!g_initialized.load() || !g_client) return 0;
   CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
   if (!browser) return 0;
-  CefRefPtr<CefFrame> frame = browser->GetMainFrame();
-  if (!frame) return 0;
-  return (frame->CanGoBack() ? 1 : 0) | (frame->CanGoForward() ? 2 : 0);
+  CefRefPtr<CefBrowserHost> host = browser->GetHost();
+  if (!host) return 0;
+  return (host->CanGoBack() ? 1 : 0) | (host->CanGoForward() ? 2 : 0);
 }
 
 void VORTEX_CEF_CALL vortex_cef_go_back(void) {
   if (!g_initialized.load() || !g_client) return;
   CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
   if (!browser) return;
-  CefRefPtr<CefFrame> frame = browser->GetMainFrame();
-  if (frame && frame->CanGoBack()) frame->GoBack();
+  CefRefPtr<CefBrowserHost> host = browser->GetHost();
+  if (host && host->CanGoBack()) host->GoBack();
 }
 
 void VORTEX_CEF_CALL vortex_cef_go_forward(void) {
   if (!g_initialized.load() || !g_client) return;
   CefRefPtr<CefBrowser> browser = g_client->GetBrowser();
   if (!browser) return;
-  CefRefPtr<CefFrame> frame = browser->GetMainFrame();
-  if (frame && frame->CanGoForward()) frame->GoForward();
+  CefRefPtr<CefBrowserHost> host = browser->GetHost();
+  if (host && host->CanGoForward()) host->GoForward();
 }
 
 void VORTEX_CEF_CALL vortex_cef_close_browser(int32_t force_close) {
