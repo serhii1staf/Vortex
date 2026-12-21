@@ -1,0 +1,62 @@
+name: Windows native release
+
+on:
+  push:
+    branches:
+      - arena/70f674fe-vortex
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Create/update the v0.1.0 GitHub release with the tested EXE installer
+        required: true
+        default: false
+        type: boolean
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        uses: dtolnay/rust-action@v3
+        with:
+          toolchain: stable
+          target: x86_64-pc-windows-msvc
+      - name: Build, test and package
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+      - name: Upload Windows artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vortex-windows-x64-${{ github.sha }}
+          path: |
+            dist/Vortex-Setup-Windows-x64.exe
+            dist/Vortex-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish reviewed release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          Version='v0.1.0'
+          Installer='dist/Vortex-Setup-Windows-x64.exe'
+          Archive='dist/Vortex-windows-x64.zip'
+          test -s "$Installer"
+          test -s "$Archive"
+          if gh release view "$Version" >/dev/null 2>&1; then
+            gh release upload "$Version" "$Installer" "$Archive" --clob
+          else
+            # This step is deliberately manual: a maintainer reviews the Windows
+            # build and tests before requesting publication.
+            git tag -f "$Version"
+            git push --force origin "$Version"
+            gh release create "$Version" "$Installer" "$Archive" \
+              --title "Vortex $Version - native Windows CEF runtime" \
+              --notes "Native Rust/Win32 + CEF 158 runtime. Windows x64. See THIRD_PARTY_NOTICES.md for licenses." \
+              --verify-tag
+          fi
