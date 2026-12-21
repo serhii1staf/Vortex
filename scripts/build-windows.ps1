@@ -67,14 +67,18 @@ $SmokeExe = $Exe
 $SmokeArguments = @('--help')
 $ConsoleBootstrap = Join-Path $Cef 'Release\bootstrapc.exe'
 $StagedConsoleBootstrap = $null
+$StagedConsoleClient = $null
 if (Test-Path $ConsoleBootstrap) {
-    # bootstrapc.exe is the console counterpart and accepts --module only when
-    # it retains its default name. Use it for diagnostics without changing the
-    # GUI launcher that is shipped as vortex.exe.
+    # The console bootstrap loads a DLL named after its executable. Give its
+    # temporary bootstrapc.exe the matching bootstrapc.dll name; the client
+    # still loads vortex_cef.dll from the same directory. This keeps the
+    # bootstrap-only module argument out of Vortex's game-URL argument parser.
     $StagedConsoleBootstrap = Join-Path $Dist 'bootstrapc.exe'
+    $StagedConsoleClient = Join-Path $Dist 'bootstrapc.dll'
     Copy-Item $ConsoleBootstrap $StagedConsoleBootstrap -Force
+    Copy-Item $ClientDll $StagedConsoleClient -Force
     $SmokeExe = $StagedConsoleBootstrap
-    $SmokeArguments = @('--module=vortex', '--help')
+    $SmokeArguments = @('--help')
 }
 $SmokeOut = Join-Path $Build 'vortex-smoke.stdout.txt'
 $SmokeErr = Join-Path $Build 'vortex-smoke.stderr.txt'
@@ -97,6 +101,7 @@ if ($Process.ExitCode -ne 0) {
 }
 $Process.Dispose()
 if ($StagedConsoleBootstrap) { Remove-Item $StagedConsoleBootstrap -Force }
+if ($StagedConsoleClient) { Remove-Item $StagedConsoleClient -Force }
 
 Compress-Archive -Path (Join-Path $Dist '*') -DestinationPath (Join-Path $Root 'dist\Vortex-windows-x64.zip') -Force
 
