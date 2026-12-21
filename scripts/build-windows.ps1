@@ -16,7 +16,7 @@ if ($LASTEXITCODE -ne 0) { throw 'CEF preparation failed' }
 
 Write-Host 'Configuring the native CEF adapter...'
 & cmake -S (Join-Path $Root 'native') -B $NativeBuild `
-    -DCEF_ROOT=$Cef -DUSE_SANDBOX=ON -DCMAKE_BUILD_TYPE=Release
+    "-DCEF_ROOT=$Cef" -DUSE_SANDBOX=ON -DCMAKE_BUILD_TYPE=Release
 if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
 & cmake --build $NativeBuild --config Release --target vortex_cef
 if ($LASTEXITCODE -ne 0) { throw 'Native CEF adapter compilation failed' }
