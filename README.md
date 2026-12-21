@@ -7,8 +7,11 @@ embedded in that window using the Alloy runtime.
 
 ## What is implemented
 
-- A native launch screen and a borderless game window with custom minimize,
-  fullscreen, close and floating settings controls.
+- A warm native game library with persistent cards, Paste link/Open game controls,
+  a borderless game window and a full-width FPS/CPU/GPU-frame/RAM status strip.
+- Custom minimize, fullscreen, close, Library and floating settings controls.
+- Keyboard shortcuts: Ctrl+O settings, Ctrl+V paste, Ctrl+B library,
+  Ctrl+Enter open, F11 fullscreen and Esc close/leave fullscreen.
 - HTTP(S)-only URL validation, per-URL persistent profiles and atomic profile saves.
 - Real CEF initialization with the Windows sandbox enabled by default. Startup
   refuses to run unsandboxed unless the explicit diagnostic override
@@ -19,8 +22,9 @@ embedded in that window using the Alloy runtime.
   uncapped experimental mode, background throttling, disk/media cache and GPU
   shader cache.
 - Per-user Windows GPU preference, conservative process priority (never realtime),
-  process-tree RAM monitoring and optional rAF FPS/frame-time/input-to-next-frame
-  measurement.
+  process-tree RAM monitoring, Windows system CPU/RAM sampling and optional rAF
+  FPS/frame-time/input-to-next-frame measurement. The GPU FRAME value is rAF
+  frame time, not a claimed GPU adapter utilization percentage.
 - Local-only settings storage; no analytics or remote telemetry.
 
 ## Build and test on Windows
@@ -51,7 +55,8 @@ To build without the installer:
 
 A maintainer can dispatch the workflow with `publish=true` only after reviewing
 the Windows build and tests. The workflow creates/updates `v0.1.0` and attaches
-`Vortex-Setup-Windows-x64.exe` and `Vortex-windows-x64.zip`.
+the ready-to-install `Vortex-Setup-Windows-x64.exe`. The ZIP remains a CI
+artifact for diagnostics, not a release download.
 
 ## Important performance and compatibility limits
 

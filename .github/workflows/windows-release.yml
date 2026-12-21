@@ -48,18 +48,16 @@ jobs:
           set -euo pipefail
           Version='v0.1.0'
           Installer='dist/Vortex-Setup-Windows-x64.exe'
-          Archive='dist/Vortex-windows-x64.zip'
           test -s "$Installer"
-          test -s "$Archive"
           if gh release view "$Version" >/dev/null 2>&1; then
-            gh release upload "$Version" "$Installer" "$Archive" --clob
+            gh release upload "$Version" "$Installer" --clob
           else
             # This step is deliberately manual: a maintainer reviews the Windows
             # build and tests before requesting publication.
             git tag -f "$Version"
             git push --force origin "$Version"
-            gh release create "$Version" "$Installer" "$Archive" \
+            gh release create "$Version" "$Installer" \
               --title "Vortex $Version - native Windows CEF runtime" \
-              --notes "Native Rust/Win32 + CEF 158 runtime. Windows x64. See THIRD_PARTY_NOTICES.md for licenses." \
+              --notes "Native Rust/Win32 + CEF 158 runtime. Windows x64 installer. See THIRD_PARTY_NOTICES.md for licenses." \
               --verify-tag
           fi

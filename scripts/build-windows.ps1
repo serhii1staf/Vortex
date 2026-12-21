@@ -100,6 +100,28 @@ if ($Process.ExitCode -ne 0) {
     throw "CEF client smoke test failed with exit code $($Process.ExitCode)"
 }
 $Process.Dispose()
+
+if ($SmokeExe -ne $Exe) {
+    Write-Host 'Smoke testing the native library window...'
+    $UiOut = Join-Path $Build 'vortex-ui-smoke.stdout.txt'
+    $UiErr = Join-Path $Build 'vortex-ui-smoke.stderr.txt'
+    $UiProcess = Start-Process -FilePath $SmokeExe -WorkingDirectory $Dist -PassThru -RedirectStandardOutput $UiOut -RedirectStandardError $UiErr
+    Start-Sleep -Seconds 5
+    if ($UiProcess.HasExited) {
+        Write-Host "Library window exited with code $($UiProcess.ExitCode). stdout/stderr:"
+        Get-Content $UiOut, $UiErr -ErrorAction SilentlyContinue
+        throw "Library window smoke test failed with exit code $($UiProcess.ExitCode)"
+    }
+    Write-Host 'Library window stayed running; stopping the smoke-test process tree.'
+    & taskkill /PID $UiProcess.Id /T /F | Out-Null
+    $UiProcess.WaitForExit(5000) | Out-Null
+    if (-not $UiProcess.HasExited) {
+        $UiProcess.Kill()
+        $UiProcess.WaitForExit()
+    }
+    $UiProcess.Dispose()
+}
+
 if ($StagedConsoleBootstrap) { Remove-Item $StagedConsoleBootstrap -Force }
 if ($StagedConsoleClient) { Remove-Item $StagedConsoleClient -Force }
 
