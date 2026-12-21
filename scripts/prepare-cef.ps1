@@ -4,9 +4,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ConfigPath = Join-Path $PSScriptRoot 'cef.env'
-Write-Host "Loading CEF configuration from $ConfigPath"
-. $ConfigPath
+# Keep this distribution pin in one executable script so CI never depends on
+# shell-specific environment files or dot-sourcing scope behavior.
+$CEF_VERSION = '158.0.7+g8900448+chromium-158.0.8127.108'
+$CEF_ARCHIVE = "cef_binary_$($CEF_VERSION)_windows64_minimal.tar.bz2"
+$CEF_SHA1 = '2b5634cb982bdac9463a161e009240fcb2601726'
 if ([string]::IsNullOrWhiteSpace($Destination)) {
     $Destination = Join-Path $PSScriptRoot '..\build\cef'
 }
