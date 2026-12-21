@@ -4,6 +4,7 @@ use std::ffi::c_void;
 
 use crate::cef::CefApi;
 use crate::model::{GameProfile, ProfileStore};
+use crate::win32::{CloseHandle, CreateMutexW, GetLastError, ERROR_ALREADY_EXISTS, FALSE};
 use crate::{process, ui};
 
 /// Entry point used by CEF's bootstrap.exe. The launcher owns sandbox_info;
@@ -124,5 +125,22 @@ fn run_client(sandbox_info: *mut c_void) -> i32 {
     if let Err(error) = process::set_priority(profile.process_priority) {
         eprintln!("Не удалось задать приоритет процесса: {error}");
     }
-    ui::run(api, store, profile, allow_no_sandbox)
+
+    // A second client process can lock the CEF cache and make initialization
+    // fail. Reuse the existing window instead of creating another CEF runtime.
+    let mutex_name = crate::win32::wide("Local\\Vortex.NativeRuntime.SingleInstance");
+    let instance_mutex = unsafe {
+        CreateMutexW(std::ptr::null_mut(), FALSE, mutex_name.as_ptr())
+    };
+    if !instance_mutex.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        ui::activate_existing_window();
+        unsafe { CloseHandle(instance_mutex) };
+        return 0;
+    }
+
+    let code = ui::run(api, store, profile, allow_no_sandbox);
+    if !instance_mutex.is_null() {
+        unsafe { CloseHandle(instance_mutex) };
+    }
+    code
 }

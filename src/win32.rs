@@ -405,6 +405,7 @@ pub const REG_SZ: DWORD = 1;
 pub const REG_DWORD: DWORD = 4;
 pub const ERROR_SUCCESS: i32 = 0;
 pub const ERROR_FILE_NOT_FOUND: i32 = 2;
+pub const ERROR_ALREADY_EXISTS: DWORD = 183;
 
 pub const IDC_ARROW_VALUE: usize = 32512;
 pub const IDI_APPLICATION_VALUE: usize = 32512;
@@ -424,6 +425,8 @@ extern "system" {
     pub fn GetLastError() -> DWORD;
     pub fn GetModuleHandleW(name: *const u16) -> HMODULE;
     pub fn GetModuleFileNameW(module: HMODULE, filename: *mut u16, size: DWORD) -> DWORD;
+    pub fn CreateMutexW(attributes: *mut c_void, initial_owner: BOOL, name: *const u16) -> HANDLE;
+    pub fn FindWindowW(class_name: *const u16, window_name: *const u16) -> HWND;
     pub fn LoadLibraryW(name: *const u16) -> HMODULE;
     pub fn FreeLibrary(module: HMODULE) -> BOOL;
     pub fn GetProcAddress(module: HMODULE, name: *const u8) -> *mut c_void;

@@ -487,11 +487,42 @@ pub fn normalize_url(input: &str) -> Result<String, String> {
         return Err("Обратные слеши в ссылках на игры запрещены".into());
     }
 
-    let with_scheme = if input.contains("://") {
+    let mut with_scheme = if input.contains("://") {
         input.to_string()
     } else {
         format!("https://{input}")
     };
+
+    // Older builds could save a pasted URL twice as
+    // https://host/pathhttps://host/path. Repair that exact duplicate safely;
+    // reject any other embedded scheme rather than sending a malformed route.
+    if let Some(scheme_end) = with_scheme.find("://").map(|index| index + 3) {
+        let rest = &with_scheme[scheme_end..];
+        let authority_end = rest
+            .find(|c| matches!(c, '/' | '?' | '#'))
+            .unwrap_or(rest.len());
+        let path_start = scheme_end + authority_end;
+        let tail = &with_scheme[path_start..];
+        let path_len = tail
+            .find(|c| matches!(c, '?' | '#'))
+            .unwrap_or(tail.len());
+        let path_end = path_start + path_len;
+        let path = &with_scheme[path_start..path_end];
+        let nested = path
+            .find("https://")
+            .or_else(|| path.find("http://"))
+            .map(|offset| path_start + offset);
+        if let Some(index) = nested {
+            let prefix = &with_scheme[..index];
+            let suffix = &with_scheme[index..];
+            if prefix == suffix {
+                with_scheme.truncate(index);
+            } else {
+                return Err("Ссылка содержит второй адрес внутри пути. Проверьте ссылку игры.".into());
+            }
+        }
+    }
+
     let (scheme, rest) = with_scheme
         .split_once("://")
         .ok_or_else(|| "Ссылка должна использовать HTTP или HTTPS".to_string())?;
@@ -594,16 +625,29 @@ impl ProfileStore {
         let path = path.as_ref().to_path_buf();
         let mut profiles = BTreeMap::new();
         profiles.insert("default".into(), GameProfile::default());
+        let mut repaired_legacy_url = false;
         match fs::read_to_string(&path) {
             Ok(text) => {
-                for profile in parse_profiles(&text).map_err(invalid_data)? {
+                for mut profile in parse_profiles(&text).map_err(invalid_data)? {
+                    if !profile.url.is_empty() {
+                        let normalized = normalize_url(&profile.url).map_err(invalid_data)?;
+                        if normalized != profile.url {
+                            profile.url = normalized;
+                            profile.id = profile_id_for_url(&profile.url).map_err(invalid_data)?;
+                            repaired_legacy_url = true;
+                        }
+                    }
                     profiles.insert(profile.id.clone(), profile);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        Ok(Self { path, profiles })
+        let store = Self { path, profiles };
+        if repaired_legacy_url {
+            store.save()?;
+        }
+        Ok(store)
     }
 
     pub fn path(&self) -> &Path {
@@ -786,6 +830,11 @@ mod tests {
     fn normalizes_and_filters_urls() {
         assert_eq!(normalize_url("example.com/game").unwrap(), "https://example.com/game");
         assert_eq!(normalize_url("http://localhost:8080").unwrap(), "http://localhost:8080");
+        assert_eq!(
+            normalize_url("https://www.spawn.co/@creator/gamehttps://www.spawn.co/@creator/game").unwrap(),
+            "https://www.spawn.co/@creator/game",
+        );
+        assert!(normalize_url("https://example.com/pathhttps://other.test/page").is_err());
         for bad in ["", "javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "https://user@example.com", "https://example.com\\@evil.test"] {
             assert!(normalize_url(bad).is_err(), "accepted {bad}");
         }
@@ -834,6 +883,28 @@ mod tests {
         store.upsert(profile.clone()).unwrap();
         let loaded = ProfileStore::load(&path).unwrap();
         assert_eq!(loaded.get("test-game"), Some(&profile));
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn repairs_legacy_duplicate_url_profiles_on_load() {
+        let directory = std::env::temp_dir().join(format!("vortex-repair-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("profiles.conf");
+        let duplicate = "https://www.spawn.co/@creator/gamehttps://www.spawn.co/@creator/game";
+        fs::write(
+            &path,
+            format!("[legacy-spawn]\nname=Spawn\nurl={duplicate}\n"),
+        )
+        .unwrap();
+
+        let store = ProfileStore::load(&path).unwrap();
+        assert!(store.profiles().values().any(|profile| {
+            profile.url == "https://www.spawn.co/@creator/game"
+        }));
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains(duplicate));
         let _ = fs::remove_dir_all(directory);
     }
 

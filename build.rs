@@ -1,4 +1,16 @@
 fn main() {
+    let build_id = std::process::Command::new("git")
+        .args(["rev-parse", "--short=12", "HEAD"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var("GITHUB_SHA").ok().map(|sha| sha.chars().take(12).collect()))
+        .unwrap_or_else(|| "local".to_string());
+    println!("cargo:rustc-env=VORTEX_BUILD_ID={build_id}");
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+
     // The CEF adapter is loaded with LoadLibraryW at runtime. Keeping it out of
     // the Rust link step lets the bootstrap launcher load the Rust client DLL
     // and run every CEF subprocess through the same client entry point.

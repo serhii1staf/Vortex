@@ -23,6 +23,7 @@ const CARD_GAP: i32 = 10;
 const MAX_VISIBLE_CARDS: usize = 6;
 const TIMER_ID: usize = 1;
 const CEF_TIMER_ID: usize = 2;
+const BUILD_ID: &str = env!("VORTEX_BUILD_ID");
 const MAIN_CLASS: &str = "VortexMainWindow";
 const SETTINGS_CLASS: &str = "VortexSettingsPanel";
 
@@ -375,6 +376,13 @@ fn register_classes() -> bool {
 
 pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sandbox: bool) -> i32 {
     let data_dir = data_directory();
+    let _ = std::fs::create_dir_all(&data_dir);
+    // Start a clean UI log for each process. The CEF runtime log remains
+    // available separately, so old UI failures cannot masquerade as current.
+    let _ = std::fs::write(
+        data_dir.join("vortex-ui.log"),
+        format!("=== New Vortex session · build {BUILD_ID} ===\n"),
+    );
     let preferences_path = data_dir.join("ui.conf");
     let preferences = UiPreferences::load(&preferences_path).unwrap_or_else(|error| {
         eprintln!("Cannot load UI preferences: {error}");
@@ -442,7 +450,7 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
         return 1;
     }
     let class = wide(MAIN_CLASS);
-    let title = wide("Vortex");
+    let title = wide(&format!("Vortex [{BUILD_ID}]"));
     // Do not publish APP_STATE until CreateWindowExW has finished. During
     // creation Windows can send WM_SIZE/WM_PAINT before any controls exist.
     let hwnd = unsafe {
@@ -475,6 +483,7 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
         APP_STATE = (&mut *app) as *mut App;
     }
     app.create_controls();
+    app.log(&format!("=== Сеанс Vortex, сборка {BUILD_ID} ==="));
     app.register_hotkeys();
     unsafe {
         ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -546,6 +555,17 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
     }
     app.api.shutdown();
     app.quit_code
+}
+
+pub fn activate_existing_window() {
+    let class = wide(MAIN_CLASS);
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), null());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+    }
 }
 
 fn data_directory() -> PathBuf {
@@ -1029,6 +1049,11 @@ impl App {
             .map_err(|e| format!("Не удалось создать кэш: {e}"))?;
         std::fs::create_dir_all(&root)
             .map_err(|e| format!("Не удалось создать профиль CEF: {e}"))?;
+        let previous_log = self.data_dir.join("cef.previous.log");
+        if log.exists() {
+            let _ = std::fs::remove_file(&previous_log);
+            let _ = std::fs::rename(&log, &previous_log);
+        }
         let switches = profile.to_switches().join("\n");
         self.api
             .initialize(&cache, &root, &log, &switches, self.allow_no_sandbox)
@@ -1152,6 +1177,7 @@ impl App {
             return;
         }
         self.closing = true;
+        self.error_reported = false;
         self.closing_since = Some(Instant::now());
         let stats = self.api.stats();
         if stats.browser_ready != 0 || stats.browser_pending != 0 {
@@ -1293,7 +1319,7 @@ impl App {
             let title = self.api.title();
             if !title.is_empty() && title != self.last_title {
                 self.last_title = title.clone();
-                set_window_text(self.hwnd, &format!("{} — Vortex", title));
+                set_window_text(self.hwnd, &format!("{} — Vortex [{BUILD_ID}]", title));
             }
             let cef_fullscreen = stats.fullscreen != 0;
             if cef_fullscreen != self.last_cef_fullscreen {
@@ -1365,13 +1391,18 @@ impl App {
                 }
                 return;
             }
-            if self.closing_since.is_some_and(|since| since.elapsed() > Duration::from_secs(5)) {
-                // Do not leave the user trapped in a broken CEF close
-                // handshake. The run() cleanup will close/shutdown CEF.
+            if !self.error_reported
+                && self.closing_since.is_some_and(|since| since.elapsed() > Duration::from_secs(5))
+            {
+                // Keep pumping CEF instead of destroying its parent and then
+                // shutting down with a live browser. This was the source of
+                // repeated "browser did not finish closing" entries.
+                self.error_reported = true;
+                self.log("Ожидание закрытия CEF дольше 5 секунд; окно оставлено активным, закрытие продолжает ожидание.");
+                set_window_text(self.status_label, "Завершение работы CEF…");
                 unsafe {
-                    DestroyWindow(self.hwnd);
+                    InvalidateRect(self.hwnd, null(), FALSE);
                 }
-                return;
             }
         }
         if self.last_update.elapsed() >= Duration::from_millis(500) {
@@ -1445,8 +1476,9 @@ impl App {
             RECT { left: 0, top: TITLE_HEIGHT, right: w, bottom: TITLE_HEIGHT + 1 },
             p.border,
         );
-        draw_text(dc, 20, 11, "Vortex", self.title_font, p.text, 150);
-        draw_text(dc, 130, 15, "НАТИВНАЯ БИБЛИОТЕКА", self.font, p.muted, 250);
+        draw_text(dc, 20, 11, "Vortex", self.title_font, p.text, 100);
+        draw_text(dc, 95, 15, &format!("build {BUILD_ID}"), self.font, p.muted, 150);
+        draw_text(dc, 260, 15, "НАТИВНАЯ БИБЛИОТЕКА", self.font, p.muted, 250);
 
         if !self.ui_hidden {
             fill_rect(
@@ -2064,17 +2096,15 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
         WM_SYSCOMMAND => {
             match wparam & 0xfff0 {
                 SC_CLOSE => app.request_close(),
-                SC_MINIMIZE => {
-                    ShowWindow(hwnd, SW_SHOWMINIMIZED);
-                }
+                SC_MINIMIZE => return DefWindowProcW(hwnd, message, wparam, lparam),
                 SC_MAXIMIZE => app.set_fullscreen(true, false),
                 SC_RESTORE => {
                     if app.fullscreen {
                         app.set_fullscreen(false, false);
                     } else {
-                        ShowWindow(hwnd, SW_RESTORE);
-                        SetForegroundWindow(hwnd);
-                        app.layout();
+                        // Let Windows complete the taskbar/Alt+Tab restore path;
+                        // consuming SC_RESTORE left the popup minimized on some systems.
+                        return DefWindowProcW(hwnd, message, wparam, lparam);
                     }
                 }
                 _ => return DefWindowProcW(hwnd, message, wparam, lparam),
@@ -2115,7 +2145,7 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
             match id {
                 IDClose => app.request_close(),
                 IDMinimum => {
-                    ShowWindow(hwnd, SW_SHOWMINIMIZED);
+                    PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
                 }
                 IDFullscreen => app.toggle_fullscreen(),
                 IDHideUi => app.toggle_ui_visibility(),
