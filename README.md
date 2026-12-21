@@ -12,9 +12,11 @@ embedded in that window using the Alloy runtime.
 - Warm orange and green/blue themes, a full-width FPS/CPU/GPU-frame/RAM status
   strip, and visible loading/loaded/error states.
 - Custom minimize, monitor fullscreen, close, Library and hide-interface controls.
+  Entering fullscreen during game playback automatically hides all native panels
+  and restores them on exit; the library remains available through Ctrl+B.
 - Keyboard shortcuts: Ctrl+O settings, Ctrl+V paste, Ctrl+B library,
   Ctrl+Enter open, Ctrl+H hide/restore the native interface, F11 fullscreen
-  (also while CEF has keyboard focus), and Esc close/leave fullscreen.
+  (also while CEF has keyboard focus), and Esc leave fullscreen/close Vortex.
 - HTTP(S)-only URL validation, per-URL persistent profiles and atomic profile saves.
 - Real CEF initialization with the Windows sandbox enabled by default. Startup
   refuses to run unsandboxed unless the explicit diagnostic override

@@ -375,6 +375,7 @@ pub fn run(api: CefApi, store: ProfileStore, profile: GameProfile, allow_no_sand
         settings_open: false,
         ui_hidden: false,
         fullscreen: false,
+        restore_ui_on_fullscreen_exit: false,
         saved_rect: RECT::default(),
         saved_style: 0,
         last_cef_fullscreen: false,
@@ -574,6 +575,7 @@ struct App {
     settings_open: bool,
     ui_hidden: bool,
     fullscreen: bool,
+    restore_ui_on_fullscreen_exit: bool,
     saved_rect: RECT,
     saved_style: isize,
     last_cef_fullscreen: bool,
@@ -775,6 +777,12 @@ impl App {
     fn hide_launch(&mut self) {
         self.launch_mode = false;
         self.returning_to_library = false;
+        // Launching from a fullscreen library screen also enters game-only
+        // presentation. Do not hide a panel the user had already hidden.
+        if self.fullscreen && !self.ui_hidden {
+            self.restore_ui_on_fullscreen_exit = true;
+            self.ui_hidden = true;
+        }
         self.layout();
     }
 
@@ -920,6 +928,11 @@ impl App {
         if self.launch_mode || self.closing {
             return;
         }
+        // The library is native UI, so leaving a game fullscreen must also
+        // restore the native controls before the browser is closed.
+        if self.fullscreen {
+            self.set_fullscreen(false, false);
+        }
         if self.settings_open {
             self.close_settings();
         }
@@ -974,6 +987,12 @@ impl App {
             return;
         }
         if enabled {
+            // Fullscreen game playback is content-only. Remember whether we
+            // hid the controls ourselves so a manual hide preference survives.
+            self.restore_ui_on_fullscreen_exit = !self.launch_mode && !self.ui_hidden;
+            if self.restore_ui_on_fullscreen_exit {
+                self.ui_hidden = true;
+            }
             unsafe {
                 GetWindowRect(self.hwnd, &mut self.saved_rect);
                 self.saved_style = GetWindowLongPtrW(self.hwnd, GWL_STYLE);
@@ -1023,10 +1042,19 @@ impl App {
             }
             self.fullscreen = false;
             self.fullscreen_from_cef = false;
+            if self.restore_ui_on_fullscreen_exit {
+                self.ui_hidden = false;
+            }
+            self.restore_ui_on_fullscreen_exit = false;
         }
         self.layout();
         unsafe {
             InvalidateRect(self.hwnd, null(), FALSE);
+            if self.ui_hidden && !self.browser_hwnd.is_null() {
+                SetFocus(self.browser_hwnd);
+            } else if self.launch_mode && !self.ui_hidden {
+                SetFocus(self.launch_url);
+            }
         }
     }
 
@@ -1477,6 +1505,11 @@ impl App {
 
     fn toggle_ui_visibility(&mut self) {
         self.ui_hidden = !self.ui_hidden;
+        // An explicit Ctrl+H/button choice takes precedence over the automatic
+        // fullscreen hide until the next fullscreen transition.
+        if self.fullscreen {
+            self.restore_ui_on_fullscreen_exit = false;
+        }
         self.log(if self.ui_hidden {
             "Интерфейс скрыт. Ctrl+H вернёт его."
         } else {
@@ -1660,10 +1693,15 @@ unsafe extern "system" fn app_wnd_proc(hwnd: HWND, message: UINT, wparam: WPARAM
                     0
                 }
                 VK_ESCAPE => {
-                    if app.ui_hidden {
-                        app.toggle_ui_visibility();
-                    } else if app.fullscreen {
+                    if app.fullscreen {
                         app.toggle_fullscreen();
+                        // Esc always returns to a usable native interface,
+                        // including when the user had hidden it beforehand.
+                        if app.ui_hidden {
+                            app.toggle_ui_visibility();
+                        }
+                    } else if app.ui_hidden {
+                        app.toggle_ui_visibility();
                     } else if app.settings_open {
                         app.close_settings();
                     } else {
