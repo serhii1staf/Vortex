@@ -53,6 +53,10 @@ jobs:
           Installer='dist/Vortex-Setup-Windows-x64.exe'
           test -s "$Installer"
           if gh release view "$Version" >/dev/null 2>&1; then
+            # Keep the release tag pinned to the exact source revision whose
+            # installer is being uploaded, not a stale earlier build.
+            git tag -f "$Version"
+            git push --force origin "$Version"
             gh release upload "$Version" "$Installer" --clobber
           else
             # This step is deliberately manual: a maintainer reviews the Windows
