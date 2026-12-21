@@ -22,7 +22,10 @@ add_subdirectory("${CEF_LIBCEF_DLL_WRAPPER_PATH}"
                  "${CMAKE_CURRENT_BINARY_DIR}/libcef_dll_wrapper")
 ADD_LOGICAL_TARGET("libcef_lib" "${CEF_LIB_DEBUG}" "${CEF_LIB_RELEASE}")
 
-add_library(vortex_cef SHARED vortex_cef.cpp)
+# Rust resolves this C ABI with GetProcAddress. An MSVC shared library does
+# not export unannotated extern "C" functions by default, so publish the exact
+# undecorated names explicitly (the supported Windows build is x86_64).
+add_library(vortex_cef SHARED vortex_cef.cpp vortex_cef.def)
 add_dependencies(vortex_cef libcef_dll_wrapper)
 # Use CEF's own Windows defines, include path and shared-library linker flags.
 # M138+ defines CEF_USE_BOOTSTRAP through these CEF variables: the prebuilt
