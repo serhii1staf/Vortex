@@ -61,19 +61,42 @@ Copy-Item (Join-Path $Cef 'Resources\*') $Dist -Recurse -Force
 Copy-Item (Join-Path $Cef 'LICENSE.txt') (Join-Path $Dist 'CEF-LICENSE.txt') -Force -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $Root 'THIRD_PARTY_NOTICES.md') (Join-Path $Dist 'THIRD_PARTY_NOTICES.md') -Force -ErrorAction SilentlyContinue
 
-Write-Host 'Smoke testing vortex.exe --help with a timeout...'
+Write-Host 'Smoke testing the CEF client with a timeout...'
 $Exe = Join-Path $Dist 'vortex.exe'
-$Process = Start-Process -FilePath $Exe -ArgumentList '--help' -WorkingDirectory $Dist -PassThru
+$SmokeExe = $Exe
+$SmokeArguments = @('--help')
+$ConsoleBootstrap = Join-Path $Cef 'Release\bootstrapc.exe'
+$StagedConsoleBootstrap = $null
+if (Test-Path $ConsoleBootstrap) {
+    # bootstrapc.exe is the console counterpart and accepts --module only when
+    # it retains its default name. Use it for diagnostics without changing the
+    # GUI launcher that is shipped as vortex.exe.
+    $StagedConsoleBootstrap = Join-Path $Dist 'bootstrapc.exe'
+    Copy-Item $ConsoleBootstrap $StagedConsoleBootstrap -Force
+    $SmokeExe = $StagedConsoleBootstrap
+    $SmokeArguments = @('--module=vortex', '--help')
+}
+$SmokeOut = Join-Path $Build 'vortex-smoke.stdout.txt'
+$SmokeErr = Join-Path $Build 'vortex-smoke.stderr.txt'
+$Process = Start-Process -FilePath $SmokeExe -ArgumentList $SmokeArguments -WorkingDirectory $Dist -PassThru -RedirectStandardOutput $SmokeOut -RedirectStandardError $SmokeErr
 $Watch = [System.Diagnostics.Stopwatch]::StartNew()
 while (-not $Process.HasExited) {
     if ($Watch.Elapsed.TotalSeconds -gt 30) {
         $Process.Kill()
-        throw 'vortex.exe --help smoke test timed out'
+        $Process.WaitForExit()
+        Write-Host 'Smoke test timed out. stdout/stderr:'
+        Get-Content $SmokeOut, $SmokeErr -ErrorAction SilentlyContinue
+        throw 'CEF client smoke test timed out'
     }
     Start-Sleep -Milliseconds 100
 }
-if ($Process.ExitCode -ne 0) { throw "vortex.exe --help smoke test failed with exit code $($Process.ExitCode)" }
+if ($Process.ExitCode -ne 0) {
+    Write-Host "CEF client smoke test failed with exit code $($Process.ExitCode). stdout/stderr:"
+    Get-Content $SmokeOut, $SmokeErr -ErrorAction SilentlyContinue
+    throw "CEF client smoke test failed with exit code $($Process.ExitCode)"
+}
 $Process.Dispose()
+if ($StagedConsoleBootstrap) { Remove-Item $StagedConsoleBootstrap -Force }
 
 Compress-Archive -Path (Join-Path $Dist '*') -DestinationPath (Join-Path $Root 'dist\Vortex-windows-x64.zip') -Force
 
