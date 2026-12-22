@@ -31,7 +31,21 @@ jobs:
           cargo --version
       - name: Build, test and package
         shell: pwsh
-        run: ./scripts/build-windows.ps1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $BuildLog = Join-Path $env:RUNNER_TEMP 'vortex-build-output.txt'
+          try {
+            ./scripts/build-windows.ps1 *>&1 | Tee-Object -FilePath $BuildLog
+            if ($LASTEXITCODE -ne 0) { throw "Build script exited with code $LASTEXITCODE" }
+          } catch {
+            if (Test-Path $BuildLog) {
+              $Tail = (Get-Content $BuildLog -Tail 60) -join "`n"
+              $Escaped = $Tail.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Windows build diagnostics::$Escaped"
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Build failure details`n````text`n$Tail`n````"
+            }
+            throw
+          }
       - name: Upload Windows artifacts
         if: always()
         uses: actions/upload-artifact@v4
