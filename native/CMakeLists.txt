@@ -33,7 +33,7 @@ add_dependencies(vortex_cef libcef_dll_wrapper)
 SET_LIBRARY_TARGET_PROPERTIES(vortex_cef)
 target_include_directories(vortex_cef PRIVATE "${CEF_ROOT}")
 target_compile_features(vortex_cef PRIVATE cxx_std_17)
-target_link_libraries(vortex_cef PRIVATE libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS})
+target_link_libraries(vortex_cef PRIVATE libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS} shell32)
 set_target_properties(vortex_cef PROPERTIES
   PREFIX ""
   OUTPUT_NAME "vortex_cef"

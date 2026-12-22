@@ -1,6 +1,7 @@
 #include "vortex_cef.h"
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include <atomic>
 #include <cstdio>
@@ -18,8 +19,42 @@
 #include "include/cef_life_span_handler.h"
 #include "include/cef_load_handler.h"
 #include "include/cef_keyboard_handler.h"
+#include "include/cef_request.h"
+#include "include/cef_request_handler.h"
 
 namespace {
+
+void AppendLog(const std::string& text);
+
+bool LaunchRobloxProtocol(const std::string& url) {
+  // Only hand Roblox's documented custom URI schemes to Windows. Do not pass
+  // arbitrary page-controlled schemes to ShellExecute.
+  if (url.rfind("roblox-player:", 0) != 0 && url.rfind("roblox:", 0) != 0) {
+    return false;
+  }
+  const int required = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                            url.c_str(), -1, nullptr, 0);
+  if (required <= 1) {
+    AppendLog("Не удалось разобрать ссылку запуска Roblox");
+    return true;
+  }
+  std::vector<wchar_t> wide_url(static_cast<size_t>(required));
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url.c_str(), -1,
+                          wide_url.data(), required) == 0) {
+    AppendLog("Не удалось преобразовать ссылку запуска Roblox");
+    return true;
+  }
+  const auto result = reinterpret_cast<INT_PTR>(
+      ShellExecuteW(nullptr, L"open", wide_url.data(), nullptr, nullptr,
+                    SW_SHOWNORMAL));
+  if (result <= 32) {
+    AppendLog("Не удалось передать запуск Roblox Windows (ошибка " +
+              std::to_string(result) + "). Проверьте, установлен ли Roblox.");
+  } else {
+    AppendLog("Ссылка запуска передана установленному клиенту Roblox");
+  }
+  return true;
+}
 
 std::mutex g_error_mutex;
 std::string g_error;
@@ -152,12 +187,40 @@ class VortexClient : public CefClient,
                      public CefDisplayHandler,
                      public CefLifeSpanHandler,
                      public CefLoadHandler,
-                     public CefKeyboardHandler {
+                     public CefKeyboardHandler,
+                     public CefRequestHandler {
  public:
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
   CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
   CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
+  CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
+
+  bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser,
+                      CefRefPtr<CefFrame> frame,
+                      CefRefPtr<CefRequest> request,
+                      bool user_gesture,
+                      bool is_redirect) override {
+    (void)browser;
+    (void)frame;
+    (void)is_redirect;
+    const std::string url = request ? request->GetURL().ToString() : std::string();
+    if (url.rfind("roblox-player:", 0) == 0 || url.rfind("roblox:", 0) == 0) {
+      if (user_gesture) {
+        LaunchRobloxProtocol(url);
+      } else {
+        AppendLog("Автоматический запуск Roblox без действия пользователя заблокирован");
+      }
+      return true;
+    }
+    // Do not let arbitrary native protocols escape the embedded browser.
+    if (url.find(":") != std::string::npos &&
+        url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+      AppendLog("Заблокирована неподдерживаемая внешняя схема ссылки");
+      return true;
+    }
+    return false;
+  }
 
   CefRefPtr<CefBrowser> GetBrowser() {
     std::lock_guard<std::mutex> lock(g_browser_mutex);
@@ -253,8 +316,15 @@ class VortexClient : public CefClient,
         browser->GetMainFrame()->LoadURL(target_url);
         AppendLog("Открыта ссылка из всплывающего окна в текущей вкладке: " + url);
       }
+    } else if (url.rfind("roblox-player:", 0) == 0 ||
+               url.rfind("roblox:", 0) == 0) {
+      if (user_gesture) {
+        LaunchRobloxProtocol(url);
+      } else {
+        AppendLog("Всплывающий запуск Roblox без действия пользователя заблокирован");
+      }
     } else if (!url.empty()) {
-      AppendLog("Ссылка во всплывающем окне с неподдерживаемой схемой пропущена: " + url);
+      AppendLog("Ссылка во всплывающем окне с неподдерживаемой схемой пропущена");
     }
     (void)frame;
     (void)popup_id;

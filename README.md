@@ -22,6 +22,9 @@ embedded in that window using the Alloy runtime.
 - While a page/game is open, the one-click hide control is removed from the
   header; Ctrl+H and Ctrl+B remain available. Web popups are opened in the
   current view, and keyboard focus is handed to the game page when it appears.
+- User-clicked Roblox launch links (`roblox-player:` / `roblox:`) are handed to
+  the registered Windows Roblox client; arbitrary external URI schemes remain
+  blocked.
 - HTTP(S)-only URL validation, per-URL persistent profiles and atomic profile saves.
 - Real CEF initialization with the Windows sandbox enabled by default. Startup
   refuses to run unsandboxed unless the explicit diagnostic override
