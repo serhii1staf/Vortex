@@ -1,0 +1,7 @@
+/target/
+/build/
+/dist/
+/.cache/
+*.tmp
+*.log
+.DS_Store

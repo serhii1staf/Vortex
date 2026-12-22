@@ -1,0 +1,24 @@
+[package]
+name = "vortex"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Native Windows CEF game runtime"
+license = "MIT"
+build = "build.rs"
+autobins = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+opt-level = 3
+
+[profile.dev]
+opt-level = 1
