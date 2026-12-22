@@ -19,6 +19,9 @@ embedded in that window using the Alloy runtime.
 - Keyboard shortcuts: Ctrl+O settings, Ctrl+V paste, Ctrl+B library,
   Ctrl+Enter open, Ctrl+H hide/restore the native interface, and F11 fullscreen
   (also while CEF has keyboard focus). Escape is passed to the game.
+- While a page/game is open, the one-click hide control is removed from the
+  header; Ctrl+H and Ctrl+B remain available. Web popups are opened in the
+  current view, and keyboard focus is handed to the game page when it appears.
 - HTTP(S)-only URL validation, per-URL persistent profiles and atomic profile saves.
 - Real CEF initialization with the Windows sandbox enabled by default. Startup
   refuses to run unsandboxed unless the explicit diagnostic override

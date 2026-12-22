@@ -245,7 +245,28 @@ class VortexClient : public CefClient,
                      CefBrowserSettings& settings,
                      CefRefPtr<CefDictionaryValue>& extra_info,
                      bool* no_javascript_access) override {
-    // A single-browser runtime intentionally has no tab/popup surface.
+    // Keep game/login links usable without creating unmanaged popup windows:
+    // route normal web popups into the current browser tab instead.
+    const std::string url = target_url.ToString();
+    if (url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0) {
+      if (browser && browser->GetMainFrame()) {
+        browser->GetMainFrame()->LoadURL(target_url);
+        AppendLog("Открыта ссылка из всплывающего окна в текущей вкладке: " + url);
+      }
+    } else if (!url.empty()) {
+      AppendLog("Ссылка во всплывающем окне с неподдерживаемой схемой пропущена: " + url);
+    }
+    (void)frame;
+    (void)popup_id;
+    (void)target_frame_name;
+    (void)target_disposition;
+    (void)user_gesture;
+    (void)popup_features;
+    (void)window_info;
+    (void)client;
+    (void)settings;
+    (void)extra_info;
+    (void)no_javascript_access;
     return true;
   }
 

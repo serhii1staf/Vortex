@@ -933,7 +933,10 @@ impl App {
         set_visible(self.min_button, chrome);
         set_visible(self.fullscreen_button, chrome);
         set_visible(self.close_button, chrome);
-        set_visible(self.hide_ui_button, chrome);
+        // Keep the one-click hide control in the launcher/library only; during
+        // gameplay it was an easy accidental tap over the page. Ctrl+H remains
+        // available for explicit interface toggling.
+        set_visible(self.hide_ui_button, chrome && self.launch_mode);
         set_visible(self.back_button, chrome && !self.launch_mode && !self.settings_open);
         set_visible(self.forward_button, chrome && !self.launch_mode && !self.settings_open);
         set_visible(
@@ -1312,8 +1315,10 @@ impl App {
                 self.browser_hwnd = self.api.browser_hwnd();
                 if !self.browser_hwnd.is_null() {
                     // CEF creates a windowed browser with a 1x1 initial rect.
-                    // Apply the real layout as soon as its HWND becomes available.
+                    // Apply the real layout and focus it as soon as its HWND is
+                    // available so keyboard and mouse input reach the game page.
                     self.layout();
+                    unsafe { SetFocus(self.browser_hwnd) };
                 }
             }
             let title = self.api.title();
